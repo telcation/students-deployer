@@ -257,7 +257,7 @@
           <label>Java バージョン（release）</label>
           <select name="java_release">
             {% for v in config.SUPPORTED_JAVA_RELEASES %}
-            <option value="{{ v }}" {% if v|string=="17" %}selected{% endif %}>{{ v }}</option>
+            <option value="{{ v }}" {% if v|string==config.DEFAULT_JAVA_RELEASE|string %}selected{% endif %}>{{ v }}</option>
             {% endfor %}
           </select>
         </div>
