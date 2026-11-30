@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import re
 import secrets
 
 # -----------------------
@@ -128,22 +129,50 @@ MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024
 # -----------------------
 # Runtime versions
 # -----------------------
-DEFAULT_PYTHON_VERSION = os.environ.get("DEFAULT_PYTHON_VERSION", "3.12")
+# DEFAULT_PYTHON_VERSION は下の「Python の対応バージョン」で決定する
 DEFAULT_JAVA_RELEASE = os.environ.get("DEFAULT_JAVA_RELEASE", "25")
 DEFAULT_SPRING_BUILD_TOOL = os.environ.get("DEFAULT_SPRING_BUILD_TOOL", "gradle")
 GUNICORN_TIMEOUT = int(os.environ.get("GUNICORN_TIMEOUT", "300"))
 
-SUPPORTED_PYTHON_VERSIONS = ["3.12", "3.13", "3.14"]
+# -----------------------
+# Python の対応バージョン
+#   サーバーに入っている /usr/bin/python3.X（3.12以上）を自動で検出する。
+#   月次ランタイム更新で新しい版が入ると、自動で選択肢に加わる。
+#   固定したい場合は環境変数 SUPPORTED_PYTHON_VERSIONS="3.12,3.14,3.15" で指定する。
+# -----------------------
+PYTHON_MIN_MINOR = 12
+
+
+def _detect_python_versions() -> list[str]:
+    found = set()
+    for p in Path("/usr/bin").glob("python3.*"):
+        m = re.fullmatch(r"python3\.(\d+)", p.name)
+        if m and int(m.group(1)) >= PYTHON_MIN_MINOR:
+            found.add(f"3.{m.group(1)}")
+    return sorted(found, key=lambda v: int(v.split(".")[1]))
+
+
+_env_versions = os.environ.get("SUPPORTED_PYTHON_VERSIONS", "").strip()
+SUPPORTED_PYTHON_VERSIONS = (
+    [v.strip() for v in _env_versions.split(",") if v.strip()]
+    if _env_versions
+    else (_detect_python_versions() or ["3.12"])
+)
+
+# 既定（申請画面で最初に選ばれている版）。環境変数がなければ講義で使う 3.15。
+# 指定の版がサーバーにない場合は、入っている中で最新の版にする。
+DEFAULT_PYTHON_VERSION = os.environ.get("DEFAULT_PYTHON_VERSION", "3.15")
+if DEFAULT_PYTHON_VERSION not in SUPPORTED_PYTHON_VERSIONS:
+    DEFAULT_PYTHON_VERSION = SUPPORTED_PYTHON_VERSIONS[-1]
 SUPPORTED_JAVA_RELEASES = ["17", "21", "25"]
 SUPPORTED_SPRING_BUILD_TOOLS = ["gradle", "maven"]
 
 # Interpreters / JAVA_HOME mapping (needed by flask_runtime.py / spring_runtime.py)
 PYTHON_BINS = {
-    "3.12": os.environ.get("PYTHON_BIN_3_12", "/usr/bin/python3.12"),
-    "3.13": os.environ.get("PYTHON_BIN_3_13", "/usr/bin/python3.13"),
-    "3.14": os.environ.get("PYTHON_BIN_3_14", "/usr/bin/python3.14"),
-    "python3": "python3",
+    v: os.environ.get(f"PYTHON_BIN_{v.replace('.', '_')}", f"/usr/bin/python{v}")
+    for v in SUPPORTED_PYTHON_VERSIONS
 }
+PYTHON_BINS["python3"] = "python3"
 
 JAVA_HOMES = {
     # Set these if you manage multiple JDKs; otherwise /usr/bin/java will be used.

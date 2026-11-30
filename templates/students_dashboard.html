@@ -248,7 +248,7 @@
           <label>Python バージョン</label>
           <select name="python_version">
             {% for v in config.SUPPORTED_PYTHON_VERSIONS %}
-            <option value="{{ v }}" {% if v=="3.12" %}selected{% endif %}>{{ v }}</option>
+            <option value="{{ v }}" {% if v==config.DEFAULT_PYTHON_VERSION %}selected{% endif %}>{{ v }}</option>
             {% endfor %}
           </select>
         </div>

@@ -978,7 +978,7 @@ def students_request():
     if request_kind in ("flask", "streamlit"):
         v = (request.form.get("python_version") or "").strip()
         if v not in getattr(config, "SUPPORTED_PYTHON_VERSIONS", []):
-            v = "3.12"
+            v = config.DEFAULT_PYTHON_VERSION
         python_version = v
 
     if request_kind == "spring":
@@ -1033,7 +1033,7 @@ def students_request():
                 student_id=student_id,
                 app_name=app_name,
                 port=int(port),
-                python_version=(python_version or getattr(config, "DEFAULT_PYTHON_VERSION", "3.12")),
+                python_version=(python_version or config.DEFAULT_PYTHON_VERSION),
             )
             nginx_utils.write_student_location("flask", term, student_id, app_name, port=int(port))
             if not nginx_utils.reload_nginx_with_check():
@@ -1045,7 +1045,7 @@ def students_request():
                 student_id=student_id,
                 app_name=app_name,
                 port=int(port),
-                python_version=(python_version or getattr(config, "DEFAULT_PYTHON_VERSION", "3.12")),
+                python_version=(python_version or config.DEFAULT_PYTHON_VERSION),
             )
             nginx_utils.write_student_location("flask", term, student_id, app_name, port=int(port), is_streamlit=True)
             if not nginx_utils.reload_nginx_with_check():
