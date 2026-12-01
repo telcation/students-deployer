@@ -96,6 +96,7 @@ def render_systemd_unit(service_name: str, app_dir: Path, venv_dir: Path, port: 
         Type=simple
         User={APP_USER}
         Group={APP_GROUP}
+        NoNewPrivileges=yes
         WorkingDirectory={app_dir}
         ExecStart={exec_start}
         Restart=always
@@ -134,6 +135,7 @@ def render_streamlit_systemd_unit(
         Type=simple
         User={APP_USER}
         Group={APP_GROUP}
+        NoNewPrivileges=yes
         WorkingDirectory={app_dir}
         ExecStart={exec_start}
         Restart=always

@@ -80,6 +80,7 @@ def render_systemd_unit(
         [Service]
         User={APP_USER}
         Group={APP_GROUP}
+        NoNewPrivileges=yes
         WorkingDirectory={app_dir}
         ExecStart={exec_start}
         Restart=on-failure
