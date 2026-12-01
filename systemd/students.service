@@ -10,7 +10,6 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=/home/appuser/students_deployer
 Environment=PORT=5001
 Environment=LINE_NOTIFY_ENABLED=1
-Environment=LINE_NOTIFY_TO=C35253b5fe86dbdefb0cad47aa9c574f5
 Environment=LINE_NOTIFY_PREFIX=【公開完了通知】
 ExecStart=/home/appuser/students_deployer/venv/bin/python /home/appuser/students_deployer/students_app.py
 Restart=always
