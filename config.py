@@ -22,6 +22,8 @@ import secrets
 # -----------------------
 # Keep stable after deployment; changing it logs everyone out.
 SECRET_KEY = os.environ.get("STUDENTS_SECRET_KEY") or secrets.token_hex(32)
+# 受講者画面（students_app）のセッション鍵
+FLASK_SECRET = os.environ.get("FLASK_SECRET") or secrets.token_hex(32)
 
 # -----------------------
 # RESERVED (vNext): Teacher auth (optional)
