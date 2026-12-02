@@ -20,7 +20,10 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H ${{ secrets.SSH_HOST }} >> ~/.ssh/known_hosts
 
-      - name: アプリファイルを転送
+      # HP 側の鍵は command="/usr/local/sbin/ssh-deploy-gate" で制限している。
+      # rsync は /home/appuser/deploy-staging の中にしか書けない（パスはそこからの相対）。
+      # 反映（コピー・DB マイグレーション・再起動）は HP の students-deploy が行う。
+      - name: アプリファイルを staging へ転送
         run: |
           rsync -avz --delete \
             --exclude '.git' \
@@ -35,44 +38,20 @@ jobs:
             --exclude 'uploads/' \
             --exclude 'static/' \
             --exclude 'systemd/' \
-            ./ appuser@${{ secrets.SSH_HOST }}:/home/appuser/students_deployer/
+            ./ appuser@${{ secrets.SSH_HOST }}:app/
 
-      - name: systemd ユニットファイルを転送・反映
+      - name: systemd ユニットファイルを staging へ転送
         run: |
-          rsync -avz \
+          rsync -avz --delete \
             systemd/ \
-            appuser@${{ secrets.SSH_HOST }}:/tmp/systemd_units/
-          ssh appuser@${{ secrets.SSH_HOST }} '
-            sudo cp /tmp/systemd_units/*.service /etc/systemd/system/
-            sudo systemctl daemon-reload
-          '
+            appuser@${{ secrets.SSH_HOST }}:systemd/
 
-      - name: トップページを転送
+      - name: トップページを staging へ転送
         run: |
-          rsync -avz \
+          rsync -avz --delete \
             static/ \
-            appuser@${{ secrets.SSH_HOST }}:/var/www/html/
+            appuser@${{ secrets.SSH_HOST }}:static/
 
-      - name: DBマイグレーション（students テーブル作成・既存受講者を移行）
+      - name: 反映（ユニット設置・DBマイグレーション・サービス再起動）
         run: |
-          ssh appuser@${{ secrets.SSH_HOST }} 'sqlite3 /home/appuser/students_deployer/requests.db "
-            CREATE TABLE IF NOT EXISTS students (
-              student_id TEXT PRIMARY KEY,
-              created_at TEXT NOT NULL
-            );
-            INSERT OR IGNORE INTO students (student_id, created_at)
-              SELECT DISTINCT student_id, MIN(created_at)
-              FROM requests
-              WHERE app_name != '"'"'_registered'"'"'
-              GROUP BY student_id;
-          "'
-
-      - name: サービス再起動
-        run: |
-          ssh appuser@${{ secrets.SSH_HOST }} '
-            sudo systemctl restart students_admin
-            sudo systemctl restart teacher
-            sudo systemctl restart students
-            sudo systemctl restart community_app
-            sudo systemctl reload nginx
-          '
+          ssh appuser@${{ secrets.SSH_HOST }} deploy
