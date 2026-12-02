@@ -180,6 +180,9 @@ def setup_streamlit_runtime(
         app_name,
     )
 
+    # 申請時に setup_flask_runtime() が作った flask_ ユニットが残ると、
+    # 同じポートを streamlit_ ユニットと取り合うので、ここで消す
+    purge_systemd_unit(f"flask_{term}_{student_id}_{app_name}")
     purge_systemd_unit(service_name)
 
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
