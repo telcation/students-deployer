@@ -1,16 +1,33 @@
 #!/bin/bash
 # ssh-deploy-gate
-# GitHub Actions のデプロイ用鍵（github-actions-deploy）専用の入口。
-# HP の /home/appuser/.ssh/authorized_keys で、鍵の先頭に次を付けて使う:
-#   command="/usr/local/sbin/ssh-deploy-gate",restrict
-# 許可するのは次の2つだけ:
-#   1) rsync の受信（/home/appuser/deploy-staging の中への書き込みのみ）
-#   2) "deploy"（root 所有の /usr/local/sbin/students-deploy を sudo で実行）
+# GitHub Actions のデプロイ用鍵の専用の入口。
+# HP の /home/appuser/.ssh/authorized_keys で、鍵の先頭に次のどちらかを付けて使う:
+#   command="/usr/local/sbin/ssh-deploy-gate",restrict        … students-deployer（github-actions-deploy）
+#   command="/usr/local/sbin/ssh-deploy-gate tools",restrict  … tools（github-actions-nisshi）
+# 許可するのは、鍵ごとに次の2つだけ:
+#   1) rsync の受信（決めたフォルダの中への書き込みのみ）
+#   2) "deploy"（root 所有の反映スクリプトを実行）
 # 設置先: /usr/local/sbin/ssh-deploy-gate（root:root 755）
 set -euo pipefail
 
-STAGE=/home/appuser/deploy-staging
+profile="${1:-students}"
 cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+case "$profile" in
+  students)
+    STAGE=/home/appuser/deploy-staging
+    DEPLOY=(/usr/bin/sudo -n /usr/local/sbin/students-deploy)
+    ;;
+  tools)
+    STAGE=/home/appuser/apps/tools
+    DEPLOY=(/usr/local/sbin/tools-deploy)
+    ;;
+  *)
+    logger -t ssh-deploy-gate "拒否: 不明な profile ${profile:0:50}"
+    echo "ssh-deploy-gate: 設定の誤りです" >&2
+    exit 1
+    ;;
+esac
 
 case "$cmd" in
   "rsync --server "*)
@@ -19,10 +36,10 @@ case "$cmd" in
     exec /usr/bin/rrsync -wo "$STAGE"
     ;;
   "deploy")
-    exec /usr/bin/sudo -n /usr/local/sbin/students-deploy
+    exec "${DEPLOY[@]}"
     ;;
   *)
-    logger -t ssh-deploy-gate "拒否: ${cmd:0:200}"
+    logger -t ssh-deploy-gate "拒否($profile): ${cmd:0:200}"
     echo "ssh-deploy-gate: このコマンドは許可されていません" >&2
     exit 1
     ;;

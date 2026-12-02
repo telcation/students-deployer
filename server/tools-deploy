@@ -1,0 +1,29 @@
+#!/bin/bash
+# tools-deploy
+# tools（/home/appuser/apps/tools）の依存関係を更新して再起動する。
+# ssh-deploy-gate tools から "deploy" として、appuser の権限で呼ばれる（root は使わない）。
+# 再起動は /etc/sudoers.d/tools の
+#   appuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart tools, /usr/bin/systemctl is-active tools
+# で行う。
+# 設置先: /usr/local/sbin/tools-deploy（root:root 755）
+set -euo pipefail
+
+APP_DIR=/home/appuser/apps/tools
+
+log() { logger -t tools-deploy -- "$*"; echo "[tools-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+
+[ "$(id -un)" = appuser ] || fail "appuser で実行してください"
+cd "$APP_DIR"
+log "開始"
+
+[ -d venv ] || python3 -m venv venv
+venv/bin/pip install --quiet --upgrade pip
+venv/bin/pip install --quiet -r requirements.txt
+log "依存関係を更新"
+
+sudo -n /usr/bin/systemctl restart tools
+sleep 2
+sudo -n /usr/bin/systemctl is-active tools
+curl -fsS http://127.0.0.1:5012/healthz >/dev/null || fail "ヘルスチェックに失敗しました"
+log "完了（起動確認OK）"
