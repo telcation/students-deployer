@@ -1,0 +1,29 @@
+#!/bin/bash
+# ssh-deploy-gate
+# GitHub Actions のデプロイ用鍵（github-actions-deploy）専用の入口。
+# HP の /home/appuser/.ssh/authorized_keys で、鍵の先頭に次を付けて使う:
+#   command="/usr/local/sbin/ssh-deploy-gate",restrict
+# 許可するのは次の2つだけ:
+#   1) rsync の受信（/home/appuser/deploy-staging の中への書き込みのみ）
+#   2) "deploy"（root 所有の /usr/local/sbin/students-deploy を sudo で実行）
+# 設置先: /usr/local/sbin/ssh-deploy-gate（root:root 755）
+set -euo pipefail
+
+STAGE=/home/appuser/deploy-staging
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+case "$cmd" in
+  "rsync --server "*)
+    # rrsync -wo: 書き込みだけを許可（サーバーからの読み出しは拒否）。
+    # パスは $STAGE からの相対パスになり、外側へは出られない。
+    exec /usr/bin/rrsync -wo "$STAGE"
+    ;;
+  "deploy")
+    exec /usr/bin/sudo -n /usr/local/sbin/students-deploy
+    ;;
+  *)
+    logger -t ssh-deploy-gate "拒否: ${cmd:0:200}"
+    echo "ssh-deploy-gate: このコマンドは許可されていません" >&2
+    exit 1
+    ;;
+esac

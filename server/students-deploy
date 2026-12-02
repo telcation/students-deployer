@@ -1,0 +1,115 @@
+#!/bin/bash
+# students-deploy
+# deploy-staging に届いたファイルを本番の場所へ反映し、サービスを再起動する。
+# ssh-deploy-gate から "sudo -n /usr/local/sbin/students-deploy" として呼ばれる。
+# 設置先: /usr/local/sbin/students-deploy（root:root 755）
+#
+# 安全のための決まり:
+# - 受講者や鍵の持ち主が書き換えられる場所（staging、アプリのフォルダ）は、
+#   root ではなく appuser の権限で読み書きする
+# - systemd のユニットは、決まった4つの名前だけを、中身を確かめてからコピーする
+set -euo pipefail
+umask 022
+
+STAGE=/home/appuser/deploy-staging
+APP_DST=/home/appuser/students_deployer
+WEB_DST=/var/www/html
+DB=$APP_DST/requests.db
+UNIT_DIR=/etc/systemd/system
+UNITS=(students.service teacher.service students_admin.service community_app.service)
+SERVICES=(students_admin teacher students community_app)
+LOCK=/run/students-deploy.lock
+
+log() { logger -t students-deploy -- "$*"; echo "[students-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+as_app() { runuser -u appuser -- "$@"; }
+
+[ "$(id -u)" -eq 0 ] || fail "root で実行してください（sudo）"
+
+exec 9> "$LOCK"
+flock -n 9 || fail "別のデプロイが実行中です"
+
+log "開始"
+
+# 1. staging の確認
+for d in app systemd static; do
+  [ -d "$STAGE/$d" ] && [ ! -L "$STAGE/$d" ] || fail "$STAGE/$d がありません"
+done
+[ -f "$STAGE/app/students_app.py" ] || fail "$STAGE/app にアプリがありません"
+
+# 2. systemd ユニットの確認（ここで1つでも NG なら、何も反映しない）
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+for u in "${UNITS[@]}"; do
+  src="$STAGE/systemd/$u"
+  # appuser の権限で読む（シンボリックリンクで root のファイルを読ませないため）
+  as_app test -f "$src" || fail "$u がありません"
+  as_app cat -- "$src" | tr -d '\r' > "$TMP/$u" || fail "$u を読めません"
+  f="$TMP/$u"
+  [ "$(grep -cE '^[[:space:]]*User=' "$f")" -eq 1 ] && grep -qxE 'User=appuser' "$f" \
+    || fail "$u: User=appuser 以外は反映しません"
+  if grep -qE '^[[:space:]]*Group=' "$f"; then
+    grep -qxE 'Group=appuser' "$f" || fail "$u: Group=appuser 以外は反映しません"
+  fi
+  grep -qE '^[[:space:]]*Exec[A-Za-z]*=[-@:]*[+!]' "$f" \
+    && fail "$u: 特権付きの Exec 行（+ / !）は反映しません"
+  grep -qiE '^[[:space:]]*(PermissionsStartOnly|DynamicUser|RootDirectory|RootImage)=' "$f" \
+    && fail "$u: 使えない設定が含まれています"
+done
+log "ユニット4件の確認 OK"
+
+# 3. アプリ本体（appuser の権限で同期。受講者データや venv は消さない）
+as_app rsync -a --delete \
+  --exclude '.git' --exclude '.github' \
+  --exclude 'venv/' --exclude 'venv_admin/' \
+  --exclude '*.db' --exclude '.env' \
+  --exclude '__pycache__' --exclude '*.pyc' \
+  --exclude 'logs/' --exclude 'uploads/' \
+  --exclude 'static/' --exclude 'systemd/' \
+  "$STAGE/app/" "$APP_DST/"
+log "アプリを反映"
+
+# 4. トップページ（appuser の権限。--delete はしない）
+as_app rsync -a "$STAGE/static/" "$WEB_DST/"
+log "トップページを反映"
+
+# 5. systemd ユニット（確認済みのコピーだけを root で設置）
+for u in "${UNITS[@]}"; do
+  install -m 644 -o root -g root "$TMP/$u" "$UNIT_DIR/$u"
+done
+systemctl daemon-reload
+log "ユニットを反映"
+
+# 6. DB マイグレーション（appuser の権限）
+as_app sqlite3 "$DB" "
+  CREATE TABLE IF NOT EXISTS students (
+    student_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+  );
+  INSERT OR IGNORE INTO students (student_id, created_at)
+    SELECT DISTINCT student_id, MIN(created_at)
+    FROM requests
+    WHERE app_name != '_registered'
+    GROUP BY student_id;
+"
+log "DB マイグレーション OK"
+
+# 7. 再起動
+for s in "${SERVICES[@]}"; do
+  systemctl restart "$s"
+done
+nginx -t -q
+systemctl reload nginx
+
+rc=0
+for s in "${SERVICES[@]}"; do
+  sleep 1
+  if systemctl is-active --quiet "$s"; then
+    log "$s: active"
+  else
+    log "$s: 起動していません"
+    rc=1
+  fi
+done
+[ "$rc" -eq 0 ] || fail "起動していないサービスがあります"
+log "完了"
