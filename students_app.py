@@ -25,6 +25,7 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 import config  # type: ignore
+import privileged  # type: ignore
 import common_paths  # type: ignore
 import ids_ports  # type: ignore
 import requests_db  # type: ignore
@@ -818,14 +819,14 @@ def _render_with_msg(msg: str, student_id: str):
 # ============================================================
 def _stop_service_quiet(service_name: str) -> None:
     try:
-        subprocess.run(["sudo", "systemctl", "stop", service_name], capture_output=True, text=True)
+        privileged.unit("stop", service_name)
     except Exception:
         pass
 
 
 def _ensure_service_active(service_name: str) -> None:
     """restart が成功しても即死するケースがあるため、active を必ず確認する"""
-    r = subprocess.run(["sudo", "systemctl", "is-active", "--quiet", service_name])
+    r = privileged.unit("is-active", service_name)
     if r.returncode != 0:
         raise RuntimeError(f"起動に失敗しました: {service_name} が active ではありません")
 
@@ -1110,7 +1111,7 @@ def _redeploy_now(row, term: str, student_id: str):
             if not (Path(app_dir) / "app.jar").exists():
                 return _render_with_msg("まだ jar がアップロードされていません。先にアップロードしてください。", student_id)
 
-            r = subprocess.run(["sudo", "systemctl", "restart", service_name], capture_output=True, text=True)
+            r = privileged.unit("restart", service_name)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or "systemctl restart failed")
             _ensure_service_active(service_name)
@@ -1133,7 +1134,7 @@ def _redeploy_now(row, term: str, student_id: str):
             )
             if not nginx_utils.reload_nginx_with_check():
                 raise RuntimeError("nginx reload failed")
-            r = subprocess.run(["sudo", "systemctl", "restart", service_name], capture_output=True, text=True)
+            r = privileged.unit("restart", service_name)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or "systemctl restart failed")
             _ensure_service_active(service_name)
@@ -1256,7 +1257,7 @@ def students_upload():
             if row.request_kind in ("flask", "streamlit", "spring"):
                 try:
                     service_name, _ = _service_and_appdir(term, student_id, row.app_name, row.request_kind)
-                    subprocess.run(["sudo", "systemctl", "stop", service_name], capture_output=True, text=True)
+                    privileged.unit("stop", service_name)
                 except Exception:
                     pass  # 停止失敗で処理全体は止めない（必要なら厳密化）
 
@@ -1286,7 +1287,7 @@ def students_upload():
             app_dir_p.mkdir(parents=True, exist_ok=True)
             (app_dir_p / "app.jar").write_bytes(save_path.read_bytes())
 
-            r = subprocess.run(["sudo", "systemctl", "restart", service_name], capture_output=True, text=True)
+            r = privileged.unit("restart", service_name)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or "").strip() or "systemctl restart failed")
             _ensure_service_active(service_name)
@@ -1307,7 +1308,7 @@ def students_upload():
                 )
                 if not nginx_utils.reload_nginx_with_check():
                     raise RuntimeError("nginx reload failed")
-                r = subprocess.run(["sudo", "systemctl", "restart", service_name], capture_output=True, text=True)
+                r = privileged.unit("restart", service_name)
                 if r.returncode != 0:
                     raise RuntimeError((r.stderr or "").strip() or "systemctl restart failed")
                 _ensure_service_active(service_name)
@@ -1522,7 +1523,7 @@ def students_stop():
     # Flask / Spring は systemd を停止、static は「停止」状態だけ付ける
     if row.request_kind in ("flask", "streamlit", "spring") and row.status != "stopped":
         service_name, _ = _service_and_appdir(term, student_id, row.app_name, row.request_kind)
-        r = subprocess.run(["sudo", "systemctl", "stop", service_name], capture_output=True, text=True)
+        r = privileged.unit("stop", service_name)
         if r.returncode != 0:
             return _render_with_msg(f"デプロイ中止に失敗:\n{(r.stderr or '').strip()}", student_id)
 

@@ -7,6 +7,7 @@ import tempfile
 import shutil
 
 import config
+import privileged
 
 
 APP_USER = "appuser"
@@ -39,27 +40,8 @@ def purge_systemd_unit(service_name: str) -> None:
     - unit 本体だけでなく drop-in（override.conf）も消す
     - これをやらないと、過去の ExecStart が残って port がズレる
     """
-    # stop/disable は失敗しても進める
-    run(["sudo", "-n", "systemctl", "stop", service_name], check=False)
-    run(["sudo", "-n", "systemctl", "disable", service_name], check=False)
-    run(["sudo", "-n", "systemctl", "reset-failed", service_name], check=False)
-
-    unit_path = _systemd_unit_path(service_name)
-    dropin_dir = _systemd_dropin_dir(service_name)
-
-    # unit / drop-in を物理削除
-    try:
-        run(["sudo", "-n", "rm", "-f", str(unit_path)], check=False)
-    except Exception:
-        pass
-
-    # drop-in はディレクトリごと消す（ここが最重要）
-    try:
-        run(["sudo", "-n", "rm", "-rf", str(dropin_dir)], check=False)
-    except Exception:
-        pass
-
-    run(["sudo", "-n", "systemctl", "daemon-reload"], check=False)
+    # 止める・自動起動を外す・unit/drop-in を物理削除・daemon-reload（sd-helper が行う）
+    privileged.unit_purge(service_name)
 
 
 def render_systemd_unit(
@@ -116,15 +98,8 @@ def _install_fresh_unit(service_name: str, unit_text: str) -> None:
     """
     purge_systemd_unit(service_name)
 
-    with tempfile.NamedTemporaryFile("w", delete=False) as f:
-        f.write(unit_text)
-        tmp_unit = f.name
-
-    unit_path = _systemd_unit_path(service_name)
-    run(["sudo", "-n", "install", "-m", "644", tmp_unit, str(unit_path)])
-
-    run(["sudo", "-n", "systemctl", "daemon-reload"])
-    run(["sudo", "-n", "systemctl", "enable", service_name])
+    privileged.unit_install(service_name, unit_text)
+    privileged.unit("enable", service_name, check=True)
 
 
 def setup_spring_runtime(
@@ -152,7 +127,7 @@ def setup_spring_runtime(
     unit_text = render_systemd_unit(service_name, app_dir, jar_path, port, context_path, java_bin)
 
     _install_fresh_unit(service_name, unit_text)
-    run(["sudo", "-n", "systemctl", "start", service_name])
+    privileged.unit("start", service_name, check=True)
 
     print(f"[spring_runtime] Spring Boot 起動完了: {service_name} (127.0.0.1:{port})")
 
@@ -179,7 +154,7 @@ def first_deploy_spring(term: str, student_id: str, app_name: str, port: int, ja
     _install_fresh_unit(service_name, unit_text)
 
     if jar_path.exists():
-        run(["sudo", "-n", "systemctl", "start", service_name])
+        privileged.unit("start", service_name, check=True)
         print(f"[spring_runtime] Spring Boot 初回デプロイ完了: {service_name} (127.0.0.1:{port})")
     else:
         print(f"[spring_runtime] jar 未アップロードのため start をスキップ: {jar_path}")

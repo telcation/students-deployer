@@ -7,6 +7,7 @@ import textwrap
 import tempfile
 
 import config
+import privileged
 
 
 APP_USER = "appuser"
@@ -24,19 +25,8 @@ def purge_systemd_unit(service_name: str) -> None:
     - unit 本体だけでなく drop-in (/etc/systemd/system/<name>.service.d/override.conf 等) も消す
     - drop-in が残ると、古い ExecStart/port が優先されて 502 の原因になる
     """
-    unit_path = Path(config.SYSTEMD_DIR) / f"{service_name}.service"
-    dropin_dir = Path(config.SYSTEMD_DIR) / f"{service_name}.service.d"
-
-    # stop/disable は失敗しても続行（存在しないケースを許容）
-    run(["sudo", "-n", "systemctl", "stop", service_name], check=False)
-    run(["sudo", "-n", "systemctl", "disable", service_name], check=False)
-    run(["sudo", "-n", "systemctl", "reset-failed", service_name], check=False)
-
-    # unit/drop-in を物理削除（ここが最重要）
-    run(["sudo", "-n", "rm", "-f", str(unit_path)], check=False)
-    run(["sudo", "-n", "rm", "-rf", str(dropin_dir)], check=False)
-
-    run(["sudo", "-n", "systemctl", "daemon-reload"], check=False)
+    # 止める・自動起動を外す・unit/drop-in を物理削除・daemon-reload（sd-helper が行う）
+    privileged.unit_purge(service_name)
 
 
 def copy_template_if_exists(template_dir: Path, app_dir: Path) -> None:
@@ -185,15 +175,9 @@ def setup_streamlit_runtime(
     purge_systemd_unit(f"flask_{term}_{student_id}_{app_name}")
     purge_systemd_unit(service_name)
 
-    with tempfile.NamedTemporaryFile("w", delete=False) as f:
-        f.write(unit_text)
-        tmp_unit = f.name
-
-    unit_path = Path(config.SYSTEMD_DIR) / f"{service_name}.service"
-    run(["sudo", "-n", "install", "-m", "644", tmp_unit, str(unit_path)])
-    run(["sudo", "-n", "systemctl", "daemon-reload"])
-    run(["sudo", "-n", "systemctl", "enable", service_name])
-    run(["sudo", "-n", "systemctl", "restart", service_name])
+    privileged.unit_install(service_name, unit_text)
+    privileged.unit("enable", service_name, check=True)
+    privileged.unit("restart", service_name, check=True)
 
 
 def setup_flask_runtime(
@@ -212,8 +196,7 @@ def setup_flask_runtime(
     log_dir.mkdir(parents=True, exist_ok=True)
 
     # gunicorn が logs/*.log に書けるように所有者/権限を揃える
-    run(["sudo", "-n", "chown", "-R", f"{APP_USER}:{APP_GROUP}", str(log_dir)], check=False)
-    run(["sudo", "-n", "chmod", "755", str(log_dir)], check=False)
+    privileged.fix_logs(log_dir)
 
     copy_template_if_exists(config.FLASK_TEMPLATE_DIR, app_dir)
 
@@ -226,15 +209,8 @@ def setup_flask_runtime(
     # ★ 最重要：同名サービスの drop-in を含めて完全削除してから作り直す
     purge_systemd_unit(service_name)
 
-    with tempfile.NamedTemporaryFile("w", delete=False) as f:
-        f.write(unit_text)
-        tmp_unit = f.name
-
-    unit_path = Path(config.SYSTEMD_DIR) / f"{service_name}.service"
-    run(["sudo", "-n", "install", "-m", "644", tmp_unit, str(unit_path)])
-
-    run(["sudo", "-n", "systemctl", "daemon-reload"])
-    run(["sudo", "-n", "systemctl", "enable", service_name])
-    run(["sudo", "-n", "systemctl", "restart", service_name])
+    privileged.unit_install(service_name, unit_text)
+    privileged.unit("enable", service_name, check=True)
+    privileged.unit("restart", service_name, check=True)
 
     print(f"[flask_runtime] Flask アプリ起動完了: {service_name}")

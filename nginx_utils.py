@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 import config
+import privileged
 import subprocess
 import textwrap
 
@@ -16,14 +17,14 @@ def reload_nginx_with_check(
     flash_func: Callable[[str, str], None] | None = None,
 ) -> bool:
     """nginx -t で検証してから reload。失敗時は stderr を返す。"""
-    r = _run(["sudo", "-n", "nginx", "-t"])
+    r = privileged.nginx_test()
     if r.returncode != 0:
         if flash_func:
             flash_func("nginx 設定テストに失敗しました", "error")
             if r.stderr:
                 flash_func(r.stderr.strip(), "error")
         return False
-    r2 = _run(["sudo", "-n", "systemctl", "reload", "nginx"])
+    r2 = privileged.nginx_reload()
     if r2.returncode != 0:
         if flash_func:
             flash_func("nginx reload に失敗しました", "error")
@@ -143,27 +144,20 @@ def write_student_location(
         port,
         is_streamlit=is_streamlit,
     )
-    # root で書く必要があるので tee
-    r = _run(["sudo", "-n", "tee", str(p)])
-    # Can't send content via tee without stdin; do second run with input
-    if r.returncode != 0:
-        # We'll do via subprocess.run with input
-        pass
-    r = subprocess.run(["sudo", "-n", "tee", str(p)], input=content, text=True, capture_output=True)
+    # root の場所なので sd-helper で書く（中身は sd-helper が許可リストで確かめる）
+    r = privileged.nginx_write(p.name, content)
     if r.returncode != 0:
         if flash_func:
             flash_func(f"nginx snippet 作成に失敗: {p}", "error")
             if r.stderr:
                 flash_func(r.stderr.strip(), "error")
         raise RuntimeError(r.stderr.strip() if r.stderr else "failed to write snippet")
-    # 権限調整（念のため）
-    subprocess.run(["sudo", "-n", "chmod", "644", str(p)], capture_output=True, text=True)
     if flash_func:
         flash_func(f"nginx: {p.name} を作成/更新しました", "ok")
     return p
 
 def remove_student_location(term: str, student_id: str, app_name: str, flash_func=None) -> None:
     p = snippet_path(term, student_id, app_name)
-    subprocess.run(["sudo", "-n", "rm", "-f", str(p)], capture_output=True, text=True)
+    privileged.nginx_remove(p.name)
     if flash_func:
         flash_func(f"nginx: {p.name} を削除しました", "ok")

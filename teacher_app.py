@@ -21,6 +21,7 @@ import subprocess
 import requests
 
 import config
+import privileged
 import requests_db
 import ids_ports
 import nginx_utils
@@ -49,22 +50,13 @@ def _systemd_purge(service_name: str) -> None:
     unit本体 + drop-in（override.conf 等）を完全削除。
     drop-in が残ると ExecStart/port が古いまま残り、502 の原因になる。
     """
-    unit_path = Path(config.SYSTEMD_DIR) / f"{service_name}.service"
-    dropin_dir = Path(config.SYSTEMD_DIR) / f"{service_name}.service.d"
-
-    subprocess.run(["sudo", "-n", "systemctl", "stop", f"{service_name}.service"], check=False)
-    subprocess.run(["sudo", "-n", "systemctl", "disable", f"{service_name}.service"], check=False)
-    subprocess.run(["sudo", "-n", "systemctl", "reset-failed", f"{service_name}.service"], check=False)
-
-    subprocess.run(["sudo", "-n", "rm", "-f", str(unit_path)], check=False)
-    subprocess.run(["sudo", "-n", "rm", "-rf", str(dropin_dir)], check=False)
-
-    subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"], check=False)
+    privileged.unit_purge(service_name)
 
 
 def _nginx_reload_strict() -> None:
-    subprocess.run(["sudo", "-n", "nginx", "-t"], check=True)
-    subprocess.run(["sudo", "-n", "systemctl", "reload", "nginx"], check=True)
+    r = privileged.nginx_reload()
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "").strip() or "nginx reload failed")
 
 
 def _nginx_purge_student_conf(term: str, student_id: str, app_name: str) -> None:
@@ -73,7 +65,7 @@ def _nginx_purge_student_conf(term: str, student_id: str, app_name: str) -> None
     """
     pattern = f"/etc/nginx/students.d/{term}_{student_id}_{app_name}*.conf"
     for p in glob.glob(pattern):
-        subprocess.run(["sudo", "-n", "rm", "-f", p], check=False)
+        privileged.nginx_remove(p)
 
 # --- static nginx location helper (teacher side only) ---
 # students_redeploy は static を /srv/students/{term}/{student}/{app}/public に配置するため、
@@ -83,9 +75,7 @@ def _ensure_static_nginx_location(term: str, student_id: str, app_name: str, fla
     public_dir = common_paths.public_dir(term, student_id, app_name)
     public_dir.mkdir(parents=True, exist_ok=True)
 
-    conf_dir = config.NGINX_SNIPPET_DIR
-    conf_dir.mkdir(parents=True, exist_ok=True)
-    conf_path = conf_dir / f"{term}_{student_id}_{app_name}.conf"
+    conf_path = config.NGINX_SNIPPET_DIR / f"{term}_{student_id}_{app_name}.conf"
 
     conf = f"""# {term} / {student_id} / {app_name} (static)
 location {location_prefix} {{
@@ -95,23 +85,22 @@ location {location_prefix} {{
 }}
 """
 
-    # atomic write
-    tmp = conf_path.with_suffix(conf_path.suffix + ".tmp")
-    tmp.write_text(conf, encoding="utf-8")
-    tmp.replace(conf_path)
+    # root の場所なので sd-helper で書く（中身は sd-helper が許可リストで確かめる）
+    w = privileged.nginx_write(conf_path.name, conf)
+    if w.returncode != 0:
+        if flash_func:
+            flash_func(f"nginx の設定を書けません: {(w.stderr or '').strip()}", "error")
+        return False
 
-    t = subprocess.run(["sudo", "-n", "nginx", "-t"], capture_output=True, text=True)
+    t = privileged.nginx_test()
     if t.returncode != 0:
         # 壊れた conf を残すと危険なので削除して戻す
-        try:
-            conf_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+        privileged.nginx_remove(conf_path.name)
         if flash_func:
             flash_func(f"nginx -t に失敗: {(t.stderr or '').strip()}", "error")
         return False
 
-    r = subprocess.run(["sudo", "-n", "systemctl", "reload", "nginx"], capture_output=True, text=True)
+    r = privileged.nginx_reload()
     if r.returncode != 0:
         if flash_func:
             flash_func(f"nginx reload に失敗: {(r.stderr or '').strip()}", "error")
@@ -196,8 +185,7 @@ def teacher_logout():
 
 
 def _get_service_state(service_name: str) -> str:
-    r = subprocess.run(["sudo", "-n", "systemctl", "is-active", service_name],
-                       capture_output=True, text=True)
+    r = privileged.unit("is-active", service_name)
     return (r.stdout or "").strip()
 
 
@@ -395,7 +383,7 @@ def teacher_action():
         try:
             if apptype in ("flask", "streamlit", "spring"):
                 service_name = common_paths.service_name(apptype, term, student_id, app_name)
-                subprocess.run(["sudo", "-n", "systemctl", "stop", service_name], check=False)
+                privileged.unit("stop", service_name)
             requests_db.mark_stopped(REQUESTS_DB_PATH, row.id)
             flash("停止しました", "ok")
         except Exception as e:
@@ -441,7 +429,7 @@ def teacher_action():
             _nginx_purge_student_conf(term, student_id, app_name)
 
             # 2) 実体ディレクトリ削除（全種別）
-            subprocess.run(["sudo", "-n", "rm", "-rf", app_dir], check=False)
+            privileged.rm_app_dir(app_dir)
 
             # 3) nginx reload（テストしてから）
             _nginx_reload_strict()
