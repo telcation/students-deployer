@@ -1,0 +1,97 @@
+#!/bin/bash
+# HP の id_backup 鍵の門番（authorized_keys の command= から呼ばれる）
+# 決まったスクリプトを、決まった形の引数でだけ実行する
+set -euo pipefail
+umask 077
+
+S="/home/ksk/scripts"
+LOG="$HOME/logs/backup-gate.log"
+GEN_RE='^[0-9]{8}T[0-9]{6}-[0-9a-f]{12}$'
+HASH_RE='^[0-9a-f]{64}$'
+CMD="${SSH_ORIGINAL_COMMAND:-}"
+
+log() {
+    printf '%s %s %s\n' "$(date '+%F %T')" "$1" "${CMD:0:300}" >> "$LOG"
+}
+
+deny() {
+    log "DENY($1)"
+    echo "backup-gate: 拒否 ($1)" >&2
+    exit 1
+}
+
+case "$CMD" in
+    *[!A-Za-z0-9._/=,+\ -]*) deny "文字" ;;
+esac
+
+read -r -a A <<< "$CMD"
+N=${#A[@]}
+[ "$N" -ge 1 ] || deny "空"
+
+case "${A[0]}" in
+    "$S/backup_precheck.sh")
+        [ "$N" -eq 3 ] \
+            && [[ "${A[1]}" =~ $HASH_RE ]] \
+            && [[ "${A[2]}" =~ $HASH_RE ]] \
+            || deny "precheck"
+        ;;
+    "$S/backup_transaction.sh")
+        [ "$N" -eq 3 ] \
+            && [[ "${A[1]}" =~ ^(begin|finish)$ ]] \
+            && [[ "${A[2]}" =~ $GEN_RE ]] \
+            || deny "transaction"
+        ;;
+    "$S/backup_to_ssd_v2.sh")
+        if [ "$N" -eq 2 ]; then
+            [[ "${A[1]}" =~ $GEN_RE ]] || deny "ssd"
+        elif [ "$N" -eq 3 ]; then
+            [ "${A[1]}" = "--dry-run" ] \
+                && [[ "${A[2]}" =~ $GEN_RE ]] \
+                || deny "ssd"
+        else
+            deny "ssd"
+        fi
+        ;;
+    "$S/backup_final_check.sh")
+        [ "$N" -eq 2 ] \
+            && [[ "${A[1]}" =~ $GEN_RE ]] \
+            || deny "final"
+        ;;
+    "$S/backup_recover.sh")
+        if [ "$N" -eq 2 ]; then
+            [ "${A[1]}" = "status" ] || deny "recover"
+        elif [ "$N" -eq 3 ]; then
+            [[ "${A[1]}" =~ ^reset-(incoming|replicating)$ ]] \
+                && [[ "${A[2]}" =~ $GEN_RE ]] \
+                || deny "recover"
+        else
+            deny "recover"
+        fi
+        ;;
+    "$S/backup_receive.sh")
+        [ "$N" -ge 5 ] \
+            && [[ "${A[1]}" =~ $GEN_RE ]] \
+            && [ "${A[2]}" = "--server" ] \
+            && [ "${A[N-2]}" = "." ] \
+            || deny "receive"
+        for ((I = 3; I < N - 2; I++))
+        do
+            ARG="${A[I]}"
+            if [[ "$ARG" =~ ^(--timeout=[0-9]+|--stats)$ ]]; then
+                :
+            elif [[ "$ARG" =~ ^--chmod=[DF0-7,]+$ ]]; then
+                :
+            elif [[ "$ARG" =~ ^-[A-Za-z.]+$ ]]; then
+                :
+            else
+                deny "receive-opt"
+            fi
+        done
+        ;;
+    *)
+        deny "不明"
+        ;;
+esac
+
+log "OK"
+exec "${A[@]}"
