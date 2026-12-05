@@ -1,0 +1,148 @@
+#!/bin/bash
+# backup-helper
+# HP のバックアップのスクリプト（appuser）が root の権限を必要とする操作だけを、確かめてから行う。
+# appuser には sudoers で「sudo -n /usr/local/sbin/backup-helper」を許す（段階C）。
+# 設置先: /usr/local/sbin/backup-helper（root:root 755）
+#
+# 命令:
+#   check                                今までの sudo -n true の代わり
+#   exists|isdir|isfile|notlink PATH     test -e / -d / -f / ! -L
+#   fuser|cat-db|sha256-db PATH          H2 の DB（*.mv.db）だけ
+#   svc stop|start NAME                  NAME = spring_… / tomcat10
+#   find-tomcat-data ARGS...             backup_tomcat.sh と同じ引数だけ
+#   tar-config ARGS...                   backup_server_config.sh と同じオプション・対象だけ。age で暗号化して出力
+#   tar-tomcat ARGS...                   backup_tomcat.sh と同じオプション・対象だけ。age で暗号化して出力
+#
+# tar の中身（/etc/shadow、secrets.env など）を appuser に平文で渡さないよう、暗号化は root の側で行う。
+# 公開鍵は appuser が書き換えられる backup-config/hp-backup.pub を使わず、ここに直接書く
+# （秘密鍵は Windows の %USERPROFILE%\.age\hp-backup.key と予備鍵）。
+#   ports                                ss -lntup
+set -euo pipefail
+
+AGE_RECIPIENT="age1jhmmhssyrn7jquxqu4l9pfhrawg75vcsfuqnhgahmxmpcdyp9cus5jq799"
+
+fail() { logger -t backup-helper -- "拒否: $*"; echo "backup-helper: $*" >&2; exit 2; }
+
+[ "$(id -u)" -eq 0 ] || fail "root で実行してください（sudo -n）"
+
+# server_config の対象（backup_server_config.sh の TARGETS と同じもの）
+CONFIG_TARGETS=(
+    etc
+    var/snap/certbot
+    var/spool/cron/crontabs
+    home/appuser/.ssh
+    home/appuser/.config/systemd/user
+    home/appuser/backup-scripts
+    home/appuser/backup-config
+    home/appuser/backup_to_local.sh
+    home/appuser/backup_to_local_v2.sh
+    home/appuser/monitor_telcation_f5si.sh
+    home/appuser/monitor_dell.sh
+    home/appuser/.config/monitor
+    usr/local/sbin
+)
+TOMCAT_TARGETS=(
+    var/lib/tomcat10
+    home/appuser/Jewelry-Production-Management
+    home/appuser/war_build
+)
+CONFIG_OPTS=(--acls --xattrs --numeric-owner -C / -czf -)
+TOMCAT_OPTS=(--acls --xattrs --numeric-owner
+    --exclude=var/lib/tomcat10/data --exclude=var/lib/tomcat10/logs
+    --exclude=var/lib/tomcat10/work '--exclude=*.lock.db' -C / -czf -)
+FIND_ARGS=(-mindepth 1 '!' -path /var/lib/tomcat10/data/jewelry_db.mv.db -print)
+
+check_path() {
+    local p="$1"
+    [[ "$p" == /* ]] || fail "絶対パスではない: ${p:0:200}"
+    [[ "$p" != *$'\n'* ]] || fail "改行を含む"
+    [[ "/$p/" != */../* && "/$p/" != */./* ]] || fail ". や .. を含む: ${p:0:200}"
+}
+
+check_db() {
+    local p="$1" real
+    check_path "$p"
+    [[ "$p" == *.mv.db ]] || fail "H2 の DB（*.mv.db）ではない: ${p:0:200}"
+    case "$p" in
+        /srv/students/*|/var/lib/tomcat10/data/*|/home/appuser/*) ;;
+        *) fail "許可していない場所: ${p:0:200}" ;;
+    esac
+    [ -f "$p" ] && [ ! -L "$p" ] || fail "通常のファイルではない: ${p:0:200}"
+    real=$(realpath -e -- "$p") || fail "realpath 失敗"
+    [ "$real" = "$p" ] || fail "シンボリックリンクを含むパスは不可: ${p:0:200}"
+}
+
+# $1 = 期待するオプションの数, 以降 = 実際の引数。オプションが完全に一致し、対象が許可リストの中にあること
+check_tar_args() {
+    local -n opts=$1 allow=$2; shift 2
+    local i t a ok
+    [ $# -gt "${#opts[@]}" ] || fail "tar の対象がない"
+    for i in "${!opts[@]}"; do
+        [ "${@:$((i+1)):1}" = "${opts[$i]}" ] || fail "tar のオプションが違う: ${@:$((i+1)):1}"
+    done
+    for t in "${@:$((${#opts[@]}+1))}"; do
+        ok=0
+        for a in "${allow[@]}"; do [ "$t" = "$a" ] && ok=1 && break; done
+        [ "$ok" = 1 ] || fail "tar の対象が許可リストにない: ${t:0:200}"
+    done
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+    check)
+        [ $# -eq 0 ] || fail "使い方: check"
+        ;;
+    exists|isdir|isfile|notlink)
+        [ $# -eq 1 ] || fail "使い方: $cmd PATH"
+        check_path "$1"
+        case "$cmd" in
+            exists)  test -e "$1" ;;
+            isdir)   test -d "$1" ;;
+            isfile)  test -f "$1" ;;
+            notlink) test ! -L "$1" ;;
+        esac
+        ;;
+    fuser)
+        [ $# -eq 1 ] || fail "使い方: fuser PATH"
+        check_db "$1"
+        exec fuser "$1"
+        ;;
+    cat-db)
+        [ $# -eq 1 ] || fail "使い方: cat-db PATH"
+        check_db "$1"
+        exec cat -- "$1"
+        ;;
+    sha256-db)
+        [ $# -eq 1 ] || fail "使い方: sha256-db PATH"
+        check_db "$1"
+        exec sha256sum -- "$1"
+        ;;
+    svc)
+        [ $# -eq 2 ] || fail "使い方: svc stop|start NAME"
+        case "$1" in stop|start) ;; *) fail "操作が不正: ${1:0:20}" ;; esac
+        [[ "$2" =~ ^(spring_[A-Za-z0-9_.-]+|tomcat10)(\.service)?$ ]] && [[ "$2" != *..* ]] || fail "サービス名が不正: ${2:0:100}"
+        logger -t backup-helper -- "svc $1 $2"
+        exec systemctl "$1" "$2"
+        ;;
+    find-tomcat-data)
+        [ "$*" = "${FIND_ARGS[*]}" ] && [ $# -eq ${#FIND_ARGS[@]} ] || fail "find の引数が違う"
+        exec find /var/lib/tomcat10/data "${FIND_ARGS[@]}"
+        ;;
+    tar-config)
+        check_tar_args CONFIG_OPTS CONFIG_TARGETS "$@"
+        logger -t backup-helper -- "tar-config $(( $# - ${#CONFIG_OPTS[@]} ))件"
+        tar "$@" | age -r "$AGE_RECIPIENT"
+        ;;
+    tar-tomcat)
+        check_tar_args TOMCAT_OPTS TOMCAT_TARGETS "$@"
+        logger -t backup-helper -- "tar-tomcat $(( $# - ${#TOMCAT_OPTS[@]} ))件"
+        tar "$@" | age -r "$AGE_RECIPIENT"
+        ;;
+    ports)
+        [ $# -eq 0 ] || fail "使い方: ports"
+        exec ss -lntup
+        ;;
+    *)
+        fail "不明な命令: ${cmd:0:50}"
+        ;;
+esac
