@@ -61,11 +61,14 @@ def _nginx_reload_strict() -> None:
 
 def _nginx_purge_student_conf(term: str, student_id: str, app_name: str) -> None:
     """
-    /etc/nginx/students.d/<term>_<sid>_<app>.conf を削除（揺れがあっても消す）。
+    /etc/nginx/students.d/<term>_<sid>_<app>.conf を削除する。
+    名前はちょうど一致するものだけ（前は <app>*.conf で探していたため、
+    memo を消すと同じ受講者の memo2 の設定まで消えていた）。
     """
-    pattern = f"/etc/nginx/students.d/{term}_{student_id}_{app_name}*.conf"
-    for p in glob.glob(pattern):
-        privileged.nginx_remove(p)
+    conf = f"{term}_{student_id}_{app_name}.conf"
+    r = privileged.nginx_remove(conf)
+    if r.returncode != 0:
+        raise RuntimeError(f"nginx の設定 {conf} を消せません: {(r.stderr or r.stdout or '').strip()}")
 
 # --- static nginx location helper (teacher side only) ---
 # students_redeploy は static を /srv/students/{term}/{student}/{app}/public に配置するため、

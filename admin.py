@@ -89,7 +89,7 @@ LIST_HTML = """
       <td>
         <a class="btn" href="{{ url_for('edit_row', request_id=r.id) }}">編集</a>
         <form style="display:inline" method="post" action="{{ url_for('delete_row', request_id=r.id) }}"
-              onsubmit="return confirm('ID={{ r.id }} を削除しますか？');">
+              onsubmit="return confirm('ID={{ r.id }} を削除しますか？\\nユニット・nginx の設定・アプリのフォルダーも消えます。');">
           <button class="btn danger" type="submit">削除</button>
         </form>
       </td>
@@ -650,9 +650,37 @@ def edit_row_post(request_id: int):
 
     return redirect(url_for("index"))
 
+def _check(r, what: str) -> None:
+    if r.returncode != 0:
+        abort(500, f"{what} に失敗したため、削除を中止しました（DB の行は残っています）: {(r.stderr or r.stdout or '').strip()}")
+
+def _purge_app_resources(row) -> None:
+    """講師画面の削除（purge）と同じく、ユニット・nginx の設定・アプリのフォルダーを消す。
+    どれかに失敗したら中止し、DB の行は残す（やり直せば続きから消せる）。"""
+    sid, app_name = row.student_id, row.app_name
+    # 同じ受講者番号・アプリ名の行がほかにあれば、実体はその行のものなので消さない
+    for r in requests_db.list_all(DB_PATH):
+        if r.id != row.id and r.student_id == sid and r.app_name == app_name:
+            return
+    term = _term_of(sid)
+    # 種別を変えた後の残りも含め、3種類とも消す（ないユニットは成功扱い）
+    for kind in UNIT_KINDS:
+        name = common_paths.service_name(kind, term, sid, app_name)
+        _check(privileged.unit_purge(name), f"ユニット {name} の削除")
+    conf = f"{term}_{sid}_{app_name}.conf"
+    _check(privileged.nginx_remove(conf), f"nginx の設定 {conf} の削除")
+    app_dir = common_paths.app_root(term, sid, app_name)
+    if app_dir.is_dir():
+        _check(privileged.rm_app_dir(app_dir), f"フォルダー {app_dir} の削除")
+    _check(privileged.nginx_reload(), "nginx の再読み込み")
+
 @app.post("/delete/<int:request_id>")
 def delete_row(request_id: int):
     requests_db.init_db(DB_PATH)
+    row = requests_db.get_by_id(DB_PATH, request_id)
+    if row is None:
+        abort(404)
+    _purge_app_resources(row)
     requests_db.delete_request(DB_PATH, request_id)
     return redirect(url_for("index"))
 
