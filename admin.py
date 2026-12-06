@@ -3,8 +3,13 @@ from __future__ import annotations
 import os
 from flask import Flask, request, redirect, url_for, render_template_string, abort
 
+import re
+
 import config
 import requests_db  # 同じフォルダに requests_db.py がある想定
+import common_paths
+import ids_ports
+import privileged
 
 # ★DBは必ず config 経由（環境変数 REQUESTS_DB_PATH で切替可能）
 DB_PATH = str(getattr(config, "REQUESTS_DB_PATH"))
@@ -287,6 +292,32 @@ def _int_or_none(s: str) -> int | None:
     if not s:
         return None
     return int(s)
+
+# systemd のユニットを持つ種別（static はユニットなし）
+UNIT_KINDS = ("flask", "streamlit", "spring")
+
+def _term_of(student_id: str) -> str:
+    """teacher_app._term_of と同じ求め方（ユニット名をそろえるため）"""
+    try:
+        return ids_ports.student_id_to_term(student_id)
+    except Exception:
+        if re.fullmatch(r"\d{6}", student_id):
+            return f"20{student_id[:2]}-{student_id[2:4]}"
+        return "unknown"
+
+def _purge_old_unit(old, new_kind: str, new_student_id: str, new_app_name: str) -> None:
+    """種別・受講者番号・アプリ名のどれかが変わったら、古いユニットを消す。
+    DB だけ書き換えると古いユニットが動いたまま残り、ポートを取り合うため。
+    消せなければ例外を出し、DB は書き換えない。"""
+    old_kind = (old.request_kind or "").strip().lower()
+    if old_kind not in UNIT_KINDS:
+        return
+    if (old_kind, old.student_id, old.app_name) == (new_kind.strip().lower(), new_student_id, new_app_name):
+        return
+    name = common_paths.service_name(old_kind, _term_of(old.student_id), old.student_id, old.app_name)
+    r = privileged.unit_purge(name)
+    if r.returncode != 0:
+        abort(500, f"古いユニット {name} を消せなかったため、更新を中止しました: {(r.stderr or r.stdout or '').strip()}")
 
 @app.get("/")
 def index():
@@ -589,6 +620,14 @@ def edit_row_post(request_id: int):
     row = requests_db.get_by_id(DB_PATH, request_id)
     if row is None:
         abort(404)
+
+    # 種別などを変えたときは、DB を書き換える前に古いユニットを消す
+    _purge_old_unit(
+        row,
+        request.form["request_kind"],
+        request.form["student_id"].strip(),
+        request.form["app_name"].strip(),
+    )
 
     ok = requests_db.update_request_all_fields(
         DB_PATH,
