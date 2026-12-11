@@ -1,2 +1,3 @@
 server/* text eol=lf
 server/dell/* text eol=lf
+server/vps/* text eol=lf
