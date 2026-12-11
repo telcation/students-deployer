@@ -28,7 +28,6 @@ fail() { logger -t backup-helper -- "拒否: $*"; echo "backup-helper: $*" >&2; 
 # server_config の対象（backup_server_config.sh の TARGETS と同じもの）
 CONFIG_TARGETS=(
     etc
-    var/snap/certbot
     var/spool/cron/crontabs
     home/appuser/.ssh
     home/appuser/.config/systemd/user
