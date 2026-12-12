@@ -236,13 +236,13 @@ for u in nginx.service tomcat10.service $(for f in $FIXED; do echo "$f.service";
   if [ -e "$W/$u" ] || [ -L "$W/$u" ]; then START="$START $u"; else SKIP="$SKIP ${u%.service}"; fi
 done
 [ -n "$DRY" ] || log "起動しない（HP で止めてあった）:${SKIP:- なし}"
+[ -n "$DRY" ] || touch "$MARK"   # 切り戻しで「これより後に変わったファイル」を見分ける目印（起動の前に作る）
 NG_START=""
 for u in $START; do
   if [ -n "$DRY" ]; then log "+ systemctl start $u"
   else systemctl start "$u" || NG_START="$NG_START ${u%.service}"; fi
 done
 log "起動した: $(echo $START | wc -w) 件${NG_START:+（起動に失敗:$NG_START）}"
-[ -n "$DRY" ] || touch "$MARK"
 
 # ---------------------------------------------------------------- 比べる
 step "HTTP の番号を確かめる（Spring の起動を待つ。最大4分）"

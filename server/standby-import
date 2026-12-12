@@ -1,0 +1,80 @@
+#!/bin/bash
+# standby-import（切り戻しの2つめ。HP で root として実行）
+#
+# 使い方:
+#   sudo standby-import <tar> <ハッシュ64桁>           確かめて、HP のアプリを止めて戻し、起動して比べる
+#   sudo standby-import <tar> <ハッシュ64桁> --list    確かめて、中身の一覧を出すだけ（何も変えない）
+#
+# tar は Dell の standby-export が作ったもの（持ち主は番号のまま。HP と Dell で appuser は同じ 1001）。
+# 中身が、戻してよい5つのフォルダーの中だけであることを確かめてから戻す。
+# 動いているアプリの DB を上書きしないよう、アプリを止めてから戻す。nginx が止まっていれば起動する。
+# 起動するのは、HP で自動起動（enabled）になっているものだけ。
+set -uo pipefail
+
+TAR="${1:-}"; WANT="${2:-}"; MODE="${3:-}"
+[ -n "$TAR" ] && [ -n "$WANT" ] || { sed -n '2,11p' "$0"; exit 2; }
+case "$MODE" in ""|--list) ;; *) sed -n '2,11p' "$0"; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
+cd /
+
+LOG=/var/log/standby_import.log
+FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
+ALLOW='^(srv/students|srv/flask|var/www|home/appuser/students_deployer|home/appuser/apps)/'
+log() { printf '%s [import%s] %s\n' "$(date '+%F %T')" "${MODE:+ list}" "$*" | tee -a "$LOG"; }
+die() { log "NG: $*"; exit 1; }
+
+[ -s "$TAR" ] || die "$TAR がない"
+H=$(sha256sum "$TAR" | cut -c1-64)
+[ "$H" = "$WANT" ] || die "ハッシュが違う（$H）"
+log "tar: $TAR（ハッシュ一致）"
+N=$(tar -tf "$TAR" | wc -l)
+BAD=$(tar -tf "$TAR" | grep -vE "$ALLOW" | head -5)
+[ -z "$BAD" ] || die "戻してよい場所の外のファイルが入っている: $(echo $BAD)"
+tar -tvf "$TAR" | grep -E '^[^-]' | head -3 | grep -q . && die "通常のファイル以外（リンクなど）が入っている"
+log "中身: $N 件、すべて5つのフォルダーの中の通常のファイル"
+tar -tf "$TAR" | grep -E '\.(db|sqlite|sqlite3|mv\.db)$' | while read -r f; do log "  DB: /$f"; done
+
+if [ "$MODE" = "--list" ]; then
+  log "（--list なので何も変えていない）"
+  exit 0
+fi
+
+log "===== HP のアプリを止める ====="
+for u in $(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend --plain | awk '{print $1}'); do
+  systemctl stop "$u"
+done
+for u in $FIXED; do systemctl is-active --quiet "$u" && systemctl stop "$u"; done
+log "止めた"
+
+log "===== 戻す ====="
+tar -xpf "$TAR" -C / --numeric-owner || die "展開に失敗"
+tar -tf "$TAR" | sed 's#^#/#' | xargs -d '\n' chown -h 1001:1001
+log "戻した（$N 件、持ち主は appuser にそろえた）"
+
+log "===== 自動起動になっているものを起動する ====="
+START=$(systemctl list-unit-files 'flask_*' 'streamlit_*' 'spring_*' $(for f in $FIXED; do echo "$f.service"; done) --state=enabled --no-legend | awk '{print $1}')
+NG=""
+for u in $START; do systemctl start "$u" || NG="$NG $u"; done
+log "起動した: $(echo $START | wc -w) 件${NG:+（失敗:$NG）}"
+systemctl is-active --quiet nginx || { systemctl start nginx && log "nginx を起動した"; }
+
+log "===== HTTP の番号を確かめる（Spring の起動を待つ。最大4分） ====="
+chk() { printf '%s %s\n' "$(curl -sk -o /dev/null -m 15 -w '%{http_code}' --resolve telcation.f5.si:443:127.0.0.1 "https://telcation.f5.si$1")" "$1"; }
+OUT="/var/log/standby_import_codes_$(date +%Y%m%d_%H%M%S).txt"
+for i in $(seq 1 "${WAIT_TRIES:-16}"); do
+  { for f in /etc/nginx/students.d/*.conf; do chk "$(grep -oE 'location [^ ]+' "$f" | head -n 1 | awk '{print $2}')"; done; } | LC_ALL=C sort -k2 > "$OUT.apps"
+  bad=$(grep -cE '^(000|502|503|504) ' "$OUT.apps")
+  [ "$bad" = 0 ] && break
+  [ "$i" = "${WAIT_TRIES:-16}" ] && break
+  log "まだ答えないアプリ $bad 件（${i}回目、15秒待つ）"; sleep 15
+done
+for p in / /teacher/ /students/ /community/ /tools/ /reactive-chat/ /polling-chat/ /cloud/; do chk "$p"; done > "$OUT.main"
+cat "$OUT.main" "$OUT.apps" > "$OUT"; rm -f "$OUT.apps" "$OUT.main"
+log "番号の内訳: $(awk '{print $1}' "$OUT" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')（一覧 $OUT）"
+grep -E '^(000|5[0-9][0-9]) ' "$OUT" | while read -r l; do log "要確認: $l"; done
+fl=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
+log "失敗したユニット: ${fl:-なし}"
+log ">>> 残りの手作業: (1) ルーターの転送 80・443 を 192.168.3.200 に戻す"
+log ">>>               (2) Windows で hosts の切り替え（管理者で hosts-switch.ps1 -To HP）"
+log ">>>               (3) Dell で  sudo standby-promote --cleanup（待機に戻す）"
+log ">>>               (4) tar の写し（HP の $TAR、Windows、Dell の /var/tmp）を消す"

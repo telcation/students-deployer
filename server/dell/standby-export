@@ -1,0 +1,68 @@
+#!/bin/bash
+# standby-export（切り戻しの1つめ。本番を務めた Dell で root として実行）
+#
+# 使い方:
+#   sudo standby-export --list   止めずに、HP に戻すファイルの一覧だけを出す
+#   sudo standby-export          本番のサービスを止めて、起動した後に変わったファイルを tar にする
+#
+# 戻すのは、standby-promote が起動の前に作った目印（/var/tmp/standby_promoted_at）より後に
+# 変わったファイル（5つのフォルダーの中、__pycache__ を除く）。tar は持ち主を番号のまま記録する
+# （HP と Dell で appuser は同じ 1001、場所も同じ）。
+# 次: tar を Windows を通して HP に送り、HP で sudo standby-import <tar> <ハッシュ>
+set -uo pipefail
+
+MODE="${1:-}"
+case "$MODE" in ""|--list) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
+cd /
+
+LOGDIR=/home/ksk/logs; LOG="$LOGDIR/standby_promote.log"
+MARK=/var/tmp/standby_promoted_at
+DIRS="/srv/students /srv/flask /var/www /home/appuser/students_deployer /home/appuser/apps"
+FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
+log() { printf '%s [export%s] %s\n' "$(date '+%F %T')" "${MODE:+ list}" "$*" | tee -a "$LOG"; }
+die() { log "NG: $*"; exit 1; }
+
+[ -f "$MARK" ] || die "目印 $MARK がない（standby-promote --promote で本番にした機械ではない？）"
+log "目印（起動した時刻）: $(date -r "$MARK" '+%F %T')"
+for d in $DIRS; do [ -d "$d" ] || die "$d がない"; done
+
+LIST=$(mktemp)
+trap 'rm -f "$LIST"' EXIT
+
+collect() {
+  find $DIRS -xdev -type f -newer "$MARK" -not -path '*/__pycache__/*' | sort > "$LIST"
+  log "戻すファイル: $(wc -l < "$LIST") 件"
+  log "  内訳（拡張子）: $(sed -E 's#.*/##; s#.*\.##' "$LIST" | sort | uniq -c | sort -rn | head -8 | tr -s ' ' | tr '\n' ' ')"
+  grep -E '\.(db|sqlite|sqlite3|mv\.db)$' "$LIST" | while read -r f; do log "  DB: $f"; done
+}
+
+if [ "$MODE" = "--list" ]; then
+  collect
+  log "（--list なので止めていない。本番を止めてから、もう一度オプションなしで実行する）"
+  exit 0
+fi
+
+log "===== 本番のサービスを止める（ここから外からは止まる） ====="
+for u in $(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend --plain | awk '{print $1}'); do
+  systemctl stop "$u"
+done
+for u in $FIXED tomcat10 nginx; do systemctl is-active --quiet "$u" && systemctl stop "$u"; done
+n=$(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend | wc -l)
+[ "$n" = 0 ] || die "止まっていない受講者のアプリがある（$n 件）"
+log "止めた"
+
+log "===== 起動した後に変わったファイルを tar にする ====="
+collect
+[ -s "$LIST" ] || die "戻すファイルがない"
+OUT="/var/tmp/standby-return-$(date +%Y%m%d_%H%M%S).tar"
+tar -cpf "$OUT" --numeric-owner -T "$LIST" 2>&1 | grep -v 'Removing leading' || true
+[ -s "$OUT" ] || die "tar を作れなかった"
+c=$(tar -tf "$OUT" | wc -l); [ "$c" = "$(wc -l < "$LIST")" ] || die "tar の件数（$c）が一覧と違う"
+chown ksk:ksk "$OUT"; chmod 600 "$OUT"
+H=$(sha256sum "$OUT" | cut -c1-64)
+log "tar: $OUT（$c 件、$(du -h "$OUT" | cut -f1)）"
+log "ハッシュ: $H"
+log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") home-admin:"
+log ">>>      HP で  sudo standby-import ~/$(basename "$OUT") $H"
+log ">>> この tar には DB（受講者の情報）が入っている。戻し終わったら、Dell・Windows・HP の写しを消す"
