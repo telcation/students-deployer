@@ -1,0 +1,286 @@
+#!/bin/bash
+# standby-promote（ウォームスタンバイの機械を本番にする。Dell で root として実行）
+#
+# 使い方:
+#   sudo standby-promote --check     試す・月1回の確認（LINE はダミー、ufw は開けない。比べたら止めて消す）
+#   sudo standby-promote --promote   本当に切り替える（LINE は本物、ufw の 80・443 を外に開ける。動かしたまま）
+#   sudo standby-promote --cleanup   待機に戻す（止めて、本番のデータと秘密を消し、ufw を閉じる）
+#   DRY=1 を付けると、書き換えをせず、行う予定のコマンドだけを表示する（読むだけの確認は行う）
+#
+# 変えられる値（ふだんは付けない。Dell 以外の機械で使うとき）:
+#   SRC=      平文と暗号化のバックアップの置き場所（既定 /home/ksk/backups/telcation）
+#   STATE=    世代とマニフェストの置き場所（既定 /home/ksk/backup-state）
+#   KEY=      復号の鍵のファイル（付けたときは USB を探さない）
+#   KEY_UUID= 予備の鍵の USB の UUID（既定 6E92-FA8E）
+#   NOLOCK=1  バックアップのロックを取らない（Dell 以外の機械）
+#
+# 戻すもの（2026-12-12 の昇格試験で決めた一覧）:
+#   平文の5フォルダー、Tomcat・DB・秘密、nginx、letsencrypt、/etc/students-deployer、
+#   sudoers（appuser-helpers・tools）、sd-helper、自作と受講者のアプリのユニット
+# 戻さないもの: ssh のホスト鍵と sshd の設定、ufw の規則、backup-helper・デプロイの門番・runtime_update.sh、
+#   appuser の .ssh・.config・バックアップと監視のスクリプト、logrotate（どれも HP の役目）
+# 起動するもの: HP で自動起動になっていたもの（server_config の multi-user.target.wants にあるもの）だけ
+set -uo pipefail
+
+MODE="${1:-}"
+case "$MODE" in --check|--promote|--cleanup) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || { echo "root で実行してください（sudo standby-promote $MODE）" >&2; exit 2; }
+cd /
+
+SRC="${SRC:-/home/ksk/backups/telcation}"
+STATE="${STATE:-/home/ksk/backup-state}"
+KEY="${KEY:-}"
+KEY_UUID="${KEY_UUID:-6E92-FA8E}"
+LOGDIR=/home/ksk/logs
+LOG="$LOGDIR/standby_promote.log"
+WORK=/dev/shm/restore
+CFG=/root/restore-config
+KEYMNT=/mnt/keyusb
+MARK=/var/tmp/standby_promoted_at
+HP_TOMCAT_ID=984
+APPUSER_ID=1001
+FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
+ARCH="server_config database_backup secrets tomcat_backup"
+E0=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+DRY="${DRY:-}"
+T0=$(date +%s)
+
+mkdir -p "$LOGDIR"
+log()  { printf '%s [%s] %s\n' "$(date '+%F %T')" "${MODE#--}${DRY:+ DRY}" "$*" | tee -a "$LOG"; }
+step() { log "===== $* ====="; }
+die()  {
+  log "NG: $*"
+  if [ -z "$DRY" ]; then
+    rm -rf "$WORK" "$CFG"
+    findmnt -n "$KEYMNT" >/dev/null 2>&1 && { umount "$KEYMNT" && rmdir "$KEYMNT"; log "予備の鍵の USB のマウントを外した。USB を抜いてください"; }
+    log "復号したもの（$WORK・$CFG）は消した。途中まで戻したデータは、sudo standby-promote --cleanup で待機に戻せる"
+  fi
+  log "止めました（ここまでの記録は $LOG）"; exit 1
+}
+run()  { log "+ $*"; [ -n "$DRY" ] && return 0; "$@" || die "失敗: $*"; }
+runq() { [ -n "$DRY" ] && { log "+ $*"; return 0; }; "$@" >/dev/null 2>&1 || true; }
+
+app_units() {  # いま /etc/systemd/system にある受講者のアプリのユニット
+  ls /etc/systemd/system 2>/dev/null | grep -E '^(flask|streamlit|spring)_.*\.service$' || true
+}
+
+stop_all() {
+  step "本番のサービスを止める"
+  local u
+  for u in $(app_units); do
+    systemctl is-active --quiet "$u" && runq systemctl stop "$u"
+  done
+  for u in $FIXED tomcat10 nginx; do
+    systemctl is-active --quiet "$u" && runq systemctl stop "$u"
+  done
+  log "止めた"
+}
+
+cleanup() {
+  stop_all
+  step "本番のデータと秘密を消す（待機に戻す）"
+  runq rm -rf /srv/students /srv/flask
+  if [ -d /var/www.ubuntu-default ]; then run rm -rf /var/www; run mv /var/www.ubuntu-default /var/www; fi
+  if [ -d /var/lib/tomcat10.ubuntu-default ]; then run rm -rf /var/lib/tomcat10; run mv /var/lib/tomcat10.ubuntu-default /var/lib/tomcat10; fi
+  runq rm -rf /etc/students-deployer /etc/letsencrypt "$WORK" "$CFG" "$MARK"
+  if [ -d /home/appuser ]; then
+    if [ -n "$DRY" ]; then log "+ /home/appuser の中を、.bashrc・.profile・.bash_logout 以外すべて消す"
+    else find /home/appuser -mindepth 1 -maxdepth 1 ! -name .bashrc ! -name .profile ! -name .bash_logout -exec rm -rf {} +; fi
+  fi
+  runq ufw delete allow 80,443/tcp
+  log "消した。残すもの：ソフト、ユニット（disabled）、/etc/nginx、sd-helper、sudoers"
+  local n; n=$(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend 2>/dev/null | wc -l)
+  [ -n "$DRY" ] || [ "$n" = 0 ] || die "まだ動いている受講者のアプリがある（$n 件）"
+}
+
+if [ "$MODE" = "--cleanup" ]; then
+  cleanup
+  log "完了（$(( $(date +%s) - T0 )) 秒）"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- 始める前の確認
+step "始める前の確認（${MODE#--}）"
+for f in incoming replicating; do
+  [ -e "$STATE/$f" ] || [ -L "$STATE/$f" ] && [ -z "${NOLOCK:-}" ] && die "途中の印 $STATE/$f がある（03 の手順で直してから）"
+done
+[ -s "$STATE/ready" ] && [ -s "$STATE/replicated" ] && [ -s "$STATE/sha256sum.txt" ] || die "$STATE に ready・replicated・sha256sum.txt がそろっていない"
+GEN=$(cat "$STATE/replicated")
+[ "$(cat "$STATE/ready")" = "$GEN" ] || die "ready と replicated が違う"
+log "使う世代: $GEN"
+for d in srv_students students_deployer www srv_flask apps; do [ -d "$SRC/$d" ] || die "$SRC/$d がない"; done
+for a in $ARCH; do [ -s "$SRC/$a/$a.tar.gz.age" ] || die "$SRC/$a/$a.tar.gz.age がない"; done
+n=$(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend 2>/dev/null | wc -l)
+[ "$n" = 0 ] || die "受講者のアプリがすでに $n 件動いている（--cleanup してから）"
+if [ -z "${NOLOCK:-}" ]; then
+  exec 8< "$LOGDIR/backup_transaction.lock" || die "バックアップのロックのファイルが開けない"
+  flock -n 8 || die "バックアップか Google Drive への保存の最中（終わってから）"
+  log "バックアップのロックを取った（終わるまで、HP からのバックアップは受け付けない）"
+fi
+
+# ---------------------------------------------------------------- 鍵
+step "復号の鍵"
+UMOUNT=""
+if [ -z "$KEY" ]; then
+  dev=$(blkid -U "$KEY_UUID" 2>/dev/null || true)
+  [ -n "$dev" ] || die "予備の鍵の USB（UUID $KEY_UUID）が見つからない。Dell 本体の USB に挿してから、もう一度"
+  log "USB: $dev"
+  if ! findmnt -n "$KEYMNT" >/dev/null 2>&1; then
+    run mkdir -p -m 700 "$KEYMNT"
+    run mount -o ro,uid=0,gid=0,fmask=0177,dmask=0077 "$dev" "$KEYMNT"
+    UMOUNT=1
+  fi
+  KEY="$KEYMNT/hp-backup.key"
+fi
+[ -n "$DRY" ] || [ -s "$KEY" ] || die "鍵のファイル $KEY がない"
+log "鍵: $KEY"
+
+# ---------------------------------------------------------------- 復号
+step "暗号化の4つを確かめて復号する"
+run mkdir -p -m 700 "$WORK"
+for a in $ARCH; do
+  f="$SRC/$a/$a.tar.gz.age"
+  e=$(grep -E "^[0-9a-f]{64}  $a/$a\.tar\.gz\.age\$" "$STATE/sha256sum.txt" | cut -c1-64)
+  [ -n "$e" ] || die "マニフェストに $a がない"
+  [ "$(sha256sum "$f" | cut -c1-64)" = "$e" ] || die "$a がマニフェストと違う"
+  if [ -z "$DRY" ]; then
+    age -d -i "$KEY" "$f" > "$WORK/$a.tar.gz" || die "$a の復号に失敗（鍵が違う？）"
+    [ "$(sha256sum "$WORK/$a.tar.gz" | cut -c1-64)" != "$E0" ] || die "$a を復号した結果が空"
+    gzip -t "$WORK/$a.tar.gz" || die "$a を復号した結果が壊れている"
+  else log "+ age -d -i $KEY $f > $WORK/$a.tar.gz（確かめる）"; fi
+  log "OK  $a"
+done
+if [ -n "$UMOUNT" ]; then
+  run umount "$KEYMNT"; run rmdir "$KEYMNT"
+  log ">>> 予備の鍵の USB を抜いて、保管場所に戻してください <<<"
+fi
+
+# ---------------------------------------------------------------- 平文の5フォルダー
+step "平文の5フォルダー"
+[ -d /var/www.ubuntu-default ] || { run mv /var/www /var/www.ubuntu-default; run mkdir /var/www; }
+for p in srv_students:/srv/students srv_flask:/srv/flask www:/var/www students_deployer:/home/appuser/students_deployer apps:/home/appuser/apps; do
+  s="${p%%:*}"; t="${p#*:}"
+  run mkdir -p "$t"
+  run rsync -a --delete "$SRC/$s/" "$t/"
+  run chown -R "$APPUSER_ID:$APPUSER_ID" "$t"
+  if [ -z "$DRY" ]; then
+    a=$(find "$SRC/$s" | wc -l); b=$(find "$t" | wc -l)
+    [ "$a" = "$b" ] || die "$s のファイルの数が違う（$a → $b）"
+    log "OK  $s（$b）"
+  fi
+done
+run chown root:root /var/www
+
+# ---------------------------------------------------------------- Tomcat・DB・秘密
+step "Tomcat・DB・秘密"
+if [ -d /var/lib/tomcat10.ubuntu-default ]; then run rm -rf /var/lib/tomcat10
+else run mv /var/lib/tomcat10 /var/lib/tomcat10.ubuntu-default; fi
+run tar -xzpf "$WORK/tomcat_backup.tar.gz" -C / --no-overwrite-dir
+run tar -xzpf "$WORK/database_backup.tar.gz" -C / --strip-components=1 --no-overwrite-dir
+run tar -xzpf "$WORK/secrets.tar.gz" -C / --no-overwrite-dir
+TT="/var/lib/tomcat10 /home/appuser/Jewelry-Production-Management /home/appuser/war_build"
+if [ -z "$DRY" ]; then
+  find $TT -xdev -uid "$HP_TOMCAT_ID" -exec chown -h tomcat {} + 2>/dev/null
+  find $TT -xdev -gid "$HP_TOMCAT_ID" -exec chgrp -h tomcat {} + 2>/dev/null
+else log "+ $TT の UID・GID $HP_TOMCAT_ID を tomcat に付け替える"; fi
+if [ -e /var/lib/tomcat10/data/jewelry_db.mv.db ] || [ -n "$DRY" ]; then
+  run chown tomcat:tomcat /var/lib/tomcat10/data /var/lib/tomcat10/data/jewelry_db.mv.db
+  run chmod 755 /var/lib/tomcat10/data
+  run chmod 644 /var/lib/tomcat10/data/jewelry_db.mv.db
+fi
+run ln -sfn ../../log/tomcat10 /var/lib/tomcat10/logs
+run ln -sfn ../../cache/tomcat10 /var/lib/tomcat10/work
+if [ -z "$DRY" ]; then
+  log "持ち主の内訳: $(find $TT -xdev -printf '%u:%g\n' | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
+  nu=$(find $TT -xdev \( -nouser -o -nogroup \) | wc -l); [ "$nu" = 0 ] || die "番号だけの持ち主が $nu 件ある"
+  res=$(tar -tzf "$WORK/database_backup.tar.gz" | grep -E '^sqlite/.*\.(db|sqlite)$' | sed 's#^sqlite##' | while read -r q; do printf '%s %s\n' "$(sqlite3 -readonly "$q" 'PRAGMA integrity_check;' 2>&1 | head -1)" "$q"; done)
+  okc=$(grep -c '^ok ' <<< "$res"); all=$(grep -c . <<< "$res")
+  log "SQLite: $okc / $all 件 ok"
+  [ "$okc" = "$all" ] || { grep -v '^ok ' <<< "$res" | while read -r l; do log "  $l"; done; die "SQLite に ok 以外がある"; }
+fi
+
+# ---------------------------------------------------------------- 設定
+step "設定を選んで戻す（最新の server_config から）"
+run rm -rf "$CFG"
+run mkdir -m 700 "$CFG"
+run tar -xzpf "$WORK/server_config.tar.gz" -C "$CFG"
+[ -d /etc/nginx.dell-default ] || run mv /etc/nginx /etc/nginx.dell-default
+run rm -rf /etc/nginx /etc/letsencrypt /etc/students-deployer
+run cp -a "$CFG/etc/nginx" /etc/nginx
+run cp -a "$CFG/etc/letsencrypt" /etc/letsencrypt
+run cp -a "$CFG/etc/students-deployer" /etc/students-deployer
+run cp -a "$CFG/etc/sudoers.d/appuser-helpers" "$CFG/etc/sudoers.d/tools" /etc/sudoers.d/
+[ -n "$DRY" ] || visudo -c >/dev/null || die "sudoers の検査に失敗"
+run cp -a "$CFG/usr/local/sbin/sd-helper" /usr/local/sbin/
+if [ -z "$DRY" ]; then
+  find /etc/systemd/system -maxdepth 1 -regextype egrep -regex '.*/(flask|streamlit|spring)_.*' -exec rm -rf {} +
+  ( cd "$CFG/etc/systemd/system" && cp -a teacher.service students.service students_admin.service community_app.service tools.service tools.service.d reactive-chat.service polling-chat.service flask_* streamlit_* spring_* /etc/systemd/system/ ) || die "ユニットを戻せない"
+else log "+ 受講者のアプリのユニットを消して、server_config のものと自作の7つを /etc/systemd/system に写す"; fi
+run systemctl daemon-reload
+[ -n "$DRY" ] || nginx -t >/dev/null 2>&1 || die "nginx の検査に失敗"
+log "受講者のアプリのユニット: $(ls "$CFG/etc/systemd/system" 2>/dev/null | grep -cE '^(flask|streamlit|spring)_.*\.service$') 件"
+
+# ---------------------------------------------------------------- LINE
+SE=/etc/students-deployer/secrets.env
+if [ "$MODE" = "--check" ]; then
+  step "LINE をダミーにする（確認だけなので、講師通知を二重に送らない）"
+  run sed -i -E 's/^(LINE_CHANNEL_ACCESS_TOKEN|LINE_NOTIFY_TO)=.*/\1=DUMMY-standby-check/' "$SE"
+fi
+
+# ---------------------------------------------------------------- 起動
+step "HP で自動起動になっていたものを起動する"
+W="$CFG/etc/systemd/system/multi-user.target.wants"
+[ -n "$DRY" ] && log "（DRY では server_config を展開していないので、起動する一覧は本番の動きのときに決まる）"
+START=""; SKIP=""
+for u in nginx.service tomcat10.service $(for f in $FIXED; do echo "$f.service"; done) $(ls "$CFG/etc/systemd/system" 2>/dev/null | grep -E '^(flask|streamlit|spring)_.*\.service$'); do
+  if [ -e "$W/$u" ] || [ -L "$W/$u" ]; then START="$START $u"; else SKIP="$SKIP ${u%.service}"; fi
+done
+[ -n "$DRY" ] || log "起動しない（HP で止めてあった）:${SKIP:- なし}"
+NG_START=""
+for u in $START; do
+  if [ -n "$DRY" ]; then log "+ systemctl start $u"
+  else systemctl start "$u" || NG_START="$NG_START ${u%.service}"; fi
+done
+log "起動した: $(echo $START | wc -w) 件${NG_START:+（起動に失敗:$NG_START）}"
+[ -n "$DRY" ] || touch "$MARK"
+
+# ---------------------------------------------------------------- 比べる
+step "HTTP の番号を確かめる（Spring の起動を待つ。最大4分）"
+chk() { printf '%s %s\n' "$(curl -sk -o /dev/null -m 15 -w '%{http_code}' --resolve telcation.f5.si:443:127.0.0.1 "https://telcation.f5.si$1")" "$1"; }
+OUT="$LOGDIR/standby_codes_$(date +%Y%m%d_%H%M%S).txt"
+if [ -z "$DRY" ]; then
+  for i in $(seq 1 "${WAIT_TRIES:-16}"); do
+    { for f in /etc/nginx/students.d/*.conf; do chk "$(grep -oE 'location [^ ]+' "$f" | head -n 1 | awk '{print $2}')"; done; } | LC_ALL=C sort -k2 > "$OUT.apps"
+    bad=$(grep -cE '^(000|502|503|504) ' "$OUT.apps")
+    [ "$bad" = 0 ] && break
+    [ "$i" = "${WAIT_TRIES:-16}" ] && break
+    log "まだ答えないアプリ $bad 件（${i}回目、15秒待つ）"; sleep 15
+  done
+  for p in / /teacher/ /students/ /community/ /tools/ /reactive-chat/ /polling-chat/ /cloud/; do chk "$p"; done > "$OUT.main"
+  cat "$OUT.main" "$OUT.apps" > "$OUT"; rm -f "$OUT.apps" "$OUT.main"
+  log "番号の内訳: $(awk '{print $1}' "$OUT" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')（一覧 $OUT）"
+  grep -E '^(000|5[0-9][0-9]) ' "$OUT" | while read -r l; do log "要確認: $l"; done
+  fl=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
+  log "失敗したユニット: ${fl:-なし}"
+  B=/home/ksk/standby/codes_baseline.txt
+  if [ -s "$B" ]; then
+    if diff <(sort -k2 "$B") <(sort -k2 "$OUT") >/dev/null; then log "控え（$B）と一致"
+    else log "控え（$B）と違う行:"; diff <(sort -k2 "$B") <(sort -k2 "$OUT") | grep '^[<>]' | while read -r l; do log "  $l"; done; fi
+  else log "控え（$B）がないので、比べていない"; fi
+fi
+
+# ---------------------------------------------------------------- 仕上げ
+if [ "$MODE" = "--promote" ]; then
+  step "外に開ける"
+  run ufw allow 80,443/tcp comment 'standby promoted'
+  log "ここまで $(( $(date +%s) - T0 )) 秒"
+  log ">>> 残りの手作業: (1) ルーターの転送 80・443 を 192.168.3.201 に（22 は変えない）"
+  log ">>>               (2) Windows で hosts の切り替え（管理者で hosts-switch.ps1 -To Dell）"
+  log ">>>               (3) VPS の監視の [RECOVER] と、外から開けることを確かめる"
+  exit 0
+fi
+
+# --check：確かめたら待機に戻す
+log "確認が終わったので、待機に戻す"
+cleanup
+log "完了（$(( $(date +%s) - T0 )) 秒）"
