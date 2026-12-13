@@ -8,23 +8,55 @@ import urllib.error
 import config  # type: ignore
 
 # LINE notify (optional)
+# 通知は NotificationAPI（VPS の notification-api）経由で送る。
+# API に届かない（202 以外・つながらない）ときだけ、LINE に直接送る（予備の道）。
+# 2026年12月13日: NotificationAPI 経由に変更
 LINE_NOTIFY_ENABLED = bool(getattr(config, "LINE_NOTIFY_ENABLED", False))
+NOTIFICATION_BASE_URL = str(getattr(config, "NOTIFICATION_BASE_URL", "https://telcation.com/notification")).strip().rstrip("/")
+NOTIFICATION_API_KEY = str(getattr(config, "NOTIFICATION_API_KEY", "")).strip()
+NOTIFY_LINE_TARGETS = str(getattr(config, "NOTIFY_LINE_TARGETS", "group")).strip()
+# 予備の道（API 不通のときだけ使う）
 LINE_CHANNEL_ACCESS_TOKEN = str(getattr(config, "LINE_CHANNEL_ACCESS_TOKEN", "")).strip()
 # 送信先（ユーザーID/グループID/ルームID）をカンマ区切りで複数指定可
 LINE_NOTIFY_TO = str(getattr(config, "LINE_NOTIFY_TO", "")).strip()
 LINE_NOTIFY_PREFIX = str(getattr(config, "LINE_NOTIFY_PREFIX", "【申請通知】")).strip()
+FALLBACK_PREFIX = "（API 不通のため直接送信）"
 
-def _line_push(text: str) -> None:
-    """LINE Messaging API push. 失敗しても例外は飲み込む（申請処理を止めない）。"""
-    if not LINE_NOTIFY_ENABLED:
-        return
+
+def _api_notify(text: str) -> bool:
+    """NotificationAPI に送る。202 で受け付けられたら True。"""
+    if not NOTIFICATION_API_KEY:
+        print("[NOTIFY] NOTIFICATION_API_KEY is not set", flush=True)
+        return False
+    payload = {"message": text, "line": True, "email": False}
+    targets = [t.strip() for t in NOTIFY_LINE_TARGETS.split(",") if t.strip()]
+    if targets:
+        payload["line_targets"] = targets
+    req = urllib.request.Request(
+        f"{NOTIFICATION_BASE_URL}/api/notify",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-API-Key": NOTIFICATION_API_KEY},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status == 202:
+                return True
+            print(f"[NOTIFY] API status={resp.status}", flush=True)
+    except urllib.error.HTTPError as e:
+        print(f"[NOTIFY] API HTTPError {e.code}: {e.reason}", flush=True)
+    except Exception as e:
+        print(f"[NOTIFY] API exception: {e}", flush=True)
+    return False
+
+
+def _line_push_direct(text: str) -> None:
+    """予備の道：LINE Messaging API に直接 push。失敗しても例外は飲み込む。"""
     if not LINE_CHANNEL_ACCESS_TOKEN or not LINE_NOTIFY_TO:
+        print("[LINE] fallback not configured", flush=True)
         return
 
     tos = [t.strip() for t in LINE_NOTIFY_TO.split(",") if t.strip()]
-    if not tos:
-        return
-
     url = "https://api.line.me/v2/bot/message/push"
     headers = {
         "Content-Type": "application/json",
@@ -34,25 +66,30 @@ def _line_push(text: str) -> None:
     for to in tos:
         body = {
             "to": to,
-            "messages": [{"type": "text", "text": text}],
+            "messages": [{"type": "text", "text": FALLBACK_PREFIX + text}],
         }
         data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
-                # 200以外でも例外にならない場合があるので、念のためログ
                 if getattr(resp, "status", 200) >= 300:
                     print(f"[LINE] push failed status={resp.status}", flush=True)
         except urllib.error.HTTPError as e:
-            body = ""
-            try:
-                body = e.read().decode("utf-8", errors="replace")
-            except Exception:
-                pass
-            print(f"[LINE] HTTPError {e.code}: {e.reason} body={body}", flush=True)
-
+            print(f"[LINE] HTTPError {e.code}: {e.reason}", flush=True)
         except Exception as e:
             print(f"[LINE] push exception: {e}", flush=True)
+
+
+def _line_push(text: str) -> None:
+    """通知を送る（NotificationAPI → だめなら LINE に直接）。失敗しても例外は飲み込む（申請処理を止めない）。"""
+    if not LINE_NOTIFY_ENABLED:
+        return
+    try:
+        if _api_notify(text):
+            return
+        _line_push_direct(text)
+    except Exception as e:
+        print(f"[NOTIFY] exception: {e}", flush=True)
 
 
 

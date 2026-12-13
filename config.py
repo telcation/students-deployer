@@ -199,6 +199,10 @@ LINE_NOTIFY_ENABLED = _env_bool("LINE_NOTIFY_ENABLED", False)
 LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "")
 LINE_NOTIFY_TO = os.environ.get("LINE_NOTIFY_TO", "")  # カンマで複数可
 LINE_NOTIFY_PREFIX = os.environ.get("LINE_NOTIFY_PREFIX", "【受講者デプロイ】")
+# NotificationAPI（VPS）経由で送る。API に届かないときだけ、上の LINE の設定で直接送る（予備の道）
+NOTIFICATION_BASE_URL = os.environ.get("NOTIFICATION_BASE_URL", "https://telcation.com/notification")
+NOTIFICATION_API_KEY = os.environ.get("NOTIFICATION_API_KEY", "")
+NOTIFY_LINE_TARGETS = os.environ.get("NOTIFY_LINE_TARGETS", "group")  # カンマで複数可（personal・group）
 
 # -----------------------
 # 環境リセット共通
