@@ -2,13 +2,15 @@
 # backup_freshness_check.sh（Dell で実行）
 # 毎朝、今日の 02:00 のバックアップが最後まで終わったか（Dell の両SSD と Google Drive）を確かめ、
 # 終わっていなければ LINE（講師通知）へ1日1通だけ送る。正常なら何も送らない。
+# 送り方: NotificationAPI 経由。API に届かないときだけ LINE に直接送る（/usr/local/lib/notify/notify.sh）。
 # cron: 15 6,7 * * *（07:15 は、06:15 にまだ処理中だったときと、通知に失敗したときのやり直し）
 # 使い方:
 #   backup_freshness_check.sh            通常（cron から）
 #   backup_freshness_check.sh --dry-run  判定と送る文を表示するだけ（LINE に送らず、記録も変えない）
 #   backup_freshness_check.sh --test     判定を問わず【試験】付きで1通送る（記録は変えない）
-# 試験用: BF_STATE_DIR・BF_GDRIVE_LOG・BF_SENT_FILE・BF_NOW・BF_LOCK_DIR・BF_LINE_ENV・BF_LINE_URL で、
-#         見る場所・「いま」・送り先を変えられる（ふだんは付けない）。
+# 試験用: BF_STATE_DIR・BF_GDRIVE_LOG・BF_SENT_FILE・BF_NOW・BF_LOCK_DIR・BF_LINE_ENV・BF_LINE_URL（直接送る先）・
+#         NOTIFY_TEST_API_URL（API の場所）で、見る場所・「いま」・送り先を変えられる（ふだんは付けない）。
+# 12月13日: 通知を NotificationAPI 経由にした。
 set -u
 MODE="${1:-}"
 case "$MODE" in
@@ -103,15 +105,12 @@ if [ "$MODE" = "--dry-run" ]; then
 fi
 
 . "$LINE_ENV" || exit 1
-body=$(MSG="$MSG" TO="$LINE_GROUP_ID" python3 -c 'import json,os; print(json.dumps({"to":os.environ["TO"],"messages":[{"type":"text","text":os.environ["MSG"]}]}, ensure_ascii=False))') || exit 1
-code=$(printf '%s' "$body" | curl -s -o /dev/null -w '%{http_code}' --max-time 10 --connect-timeout 10 \
-    -X POST "$LINE_URL" \
-    -H 'Content-Type: application/json' \
-    -H @<(printf 'Authorization: Bearer %s\n' "$LINE_TOKEN") \
-    --data-binary @-)
-echo "$STAMP ${MODE:+$MODE }送信 HTTP $code"
-if [ "$code" = "200" ]; then
+. /usr/local/lib/notify/notify.sh || exit 1
+if NOTIFY_LINE_URL="$LINE_URL" notify_send "$MSG"; then
+  echo "$STAMP ${MODE:+$MODE }送信 済み（${NOTIFY_PATH}、API ${NOTIFY_API_CODE:-なし}）"
   [ "$MODE" = "" ] && echo "$TODAY" > "$SENT"
   [ ${#NG[@]} -eq 0 ] && exit 0
+  exit 1
 fi
+echo "$STAMP ${MODE:+$MODE }送信 失敗（API ${NOTIFY_API_CODE:-なし}、直接も失敗）"
 exit 1

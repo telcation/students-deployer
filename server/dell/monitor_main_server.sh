@@ -1,12 +1,15 @@
 #!/bin/bash
 # monitor_main_server.sh（Dell で実行）
-# LAN から telcation.f5.si（HP、192.168.3.200）の死活を確かめ、LINE（講師通知）へ直接送る。
+# LAN から telcation.f5.si（HP、192.168.3.200）の死活を確かめ、LINE（講師通知）へ送る。
+# 送り方: NotificationAPI 経由。API に届かないときだけ LINE に直接送る（/usr/local/lib/notify/notify.sh）。
 # cron: */5 * * * *（ログは自分で /var/log/monitor_main_server.log に書く）
 # 判定: HTTP 200 なら正常。2回連続（10分）で正常でなければ障害として通知する。
 #       通知に失敗したら DOWN_SILENT として記録し、次回に再送する。復旧の通知も同じ。
 # 試験: MONITOR_MAIN_URL・MONITOR_MAIN_RESOLVE・MONITOR_MAIN_STATE・MONITOR_MAIN_LOG・
-#       MONITOR_LINE_ENV・MONITOR_LINE_URL で、対象・状態・ログ・送り先を変えられる（ふだんは付けない）。
+#       MONITOR_LINE_ENV・MONITOR_LINE_URL（直接送る先）・NOTIFY_TEST_API_URL（API の場所）で、
+#       対象・状態・ログ・送り先を変えられる（ふだんは付けない）。
 # 12月11日: ほかの監視（2回連続・再送）にそろえて書き直した。状態ファイルは /tmp から /var/tmp へ移した。
+# 12月13日: 通知を NotificationAPI 経由にした。ログの「通知済み」に、送った道（api・direct）を付けた。
 
 TARGET_URL="${MONITOR_MAIN_URL:-https://telcation.f5.si}"
 TARGET_NAME="telcation.f5.si"
@@ -21,21 +24,16 @@ LINE_URL="${MONITOR_LINE_URL:-https://api.line.me/v2/bot/message/push}"
 FAIL_THRESHOLD=2  # 何回連続で失敗したら障害とみなすか（5分間隔×2＝10分）
 
 . "$LINE_ENV" || exit 1
+. /usr/local/lib/notify/notify.sh || exit 1
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG_FILE"
 }
 
 # 送れたら 0、送れなかったら 1
+# NotificationAPI 経由で送る（API に届かなければ LINE に直接。/usr/local/lib/notify/notify.sh）
 send_line() {
-    local body code
-    body=$(MSG="$1" TO="$LINE_GROUP_ID" python3 -c 'import json,os; print(json.dumps({"to":os.environ["TO"],"messages":[{"type":"text","text":os.environ["MSG"]}]}, ensure_ascii=False))') || return 1
-    code=$(printf '%s' "$body" | curl -s -o /dev/null -w '%{http_code}' --max-time 10 --connect-timeout 10 \
-        -X POST "$LINE_URL" \
-        -H 'Content-Type: application/json' \
-        -H @<(printf 'Authorization: Bearer %s\n' "$LINE_TOKEN") \
-        --data-binary @-)
-    [ "$code" = "200" ]
+    NOTIFY_LINE_URL="$LINE_URL" notify_send "$1"
 }
 
 # 前回の状態（UP / DOWN＝通知済み / DOWN_SILENT＝通知失敗のため未通知）。初回はUP扱い
@@ -61,7 +59,7 @@ if [ "$HTTP_CODE" = "200" ]; then
 ポート転送を 192.168.3.200 に戻してください。"
         if send_line "$MSG"; then
             echo "UP" > "$STATUS_FILE"
-            log "[RECOVER] ${TARGET_NAME} HTTP=${HTTP_CODE} 通知済み"
+            log "[RECOVER] ${TARGET_NAME} HTTP=${HTTP_CODE} 通知済み（${NOTIFY_PATH}）"
         else
             log "[RECOVER] ${TARGET_NAME} HTTP=${HTTP_CODE} 通知に失敗（次回に再送）"
         fi
@@ -94,7 +92,7 @@ MSG="【警告】telcation.f5.si がダウンしました（HTTP: ${HTTP_CODE}�
 手動でポート転送を 192.168.3.201 に切り替えてください。"
 if send_line "$MSG"; then
     echo "DOWN" > "$STATUS_FILE"
-    log "[DOWN] ${TARGET_NAME} HTTP=${HTTP_CODE} 失敗${FAILS}回目 通知済み"
+    log "[DOWN] ${TARGET_NAME} HTTP=${HTTP_CODE} 失敗${FAILS}回目 通知済み（${NOTIFY_PATH}）"
 else
     echo "DOWN_SILENT" > "$STATUS_FILE"
     log "[DOWN] ${TARGET_NAME} HTTP=${HTTP_CODE} 失敗${FAILS}回目 通知に失敗（次回に再送）"

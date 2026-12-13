@@ -6,9 +6,12 @@
 # cron: */5 * * * *（ログは cron で /home/user/monitor_f5si.log に追記）
 # 判定: HTTP 200〜399 なら正常。2回連続（10分）で正常でなければ障害として通知する。
 #       通知に失敗したら DOWN_SILENT として記録し、次回に再送する。復旧の通知も同じ。
-# 試験: MONITOR_F5SI_URL・MONITOR_F5SI_STATE・MONITOR_LINE_ENV・MONITOR_LINE_URL で、
-#       対象・状態・送り先を変えられる（ふだんは付けない）。
+# 送り方: NotificationAPI（同じ VPS の 127.0.0.1:5001）経由。API に届かないときだけ LINE に直接送る
+#       （/usr/local/lib/notify/notify.sh）。
+# 試験: MONITOR_F5SI_URL・MONITOR_F5SI_STATE・MONITOR_LINE_ENV・MONITOR_LINE_URL（直接送る先）・
+#       NOTIFY_TEST_API_URL（API の場所）で、対象・状態・送り先を変えられる（ふだんは付けない）。
 # 12月11日: ほかの監視（2回連続・再送）にそろえて書き直した。
+# 12月13日: 通知を NotificationAPI 経由にした。ログの「通知済み」に、送った道（api・direct）を付けた。
 # =============================================================
 
 # -------- 設定 --------
@@ -26,17 +29,12 @@ FAIL_THRESHOLD=2  # 何回連続で失敗したら障害とみなすか（5分�
 # ----------------------
 
 . "$LINE_ENV" || exit 1
+. /usr/local/lib/notify/notify.sh || exit 1
 
 # 送れたら 0、送れなかったら 1
+# NotificationAPI 経由で送る（API に届かなければ LINE に直接。/usr/local/lib/notify/notify.sh）
 send_line() {
-    local body code
-    body=$(MSG="$1" TO="$LINE_GROUP_ID" python3 -c 'import json,os; print(json.dumps({"to":os.environ["TO"],"messages":[{"type":"text","text":os.environ["MSG"]}]}, ensure_ascii=False))') || return 1
-    code=$(printf '%s' "$body" | curl -s -o /dev/null -w '%{http_code}' --max-time 10 --connect-timeout 10 \
-        -X POST "$LINE_URL" \
-        -H 'Content-Type: application/json' \
-        -H @<(printf 'Authorization: Bearer %s\n' "$LINE_TOKEN") \
-        --data-binary @-)
-    [ "$code" = "200" ]
+    NOTIFY_LINE_URL="$LINE_URL" notify_send "$1"
 }
 
 # HTTPステータスコードを取得
@@ -66,7 +64,7 @@ HTTPコード: ${HTTP_STATUS}
 復旧時刻: ${CURRENT_TIME}"
         if send_line "${MSG}"; then
             echo "UP" > "${STATUS_FILE}"
-            echo "${CURRENT_TIME} [RECOVER] ${TARGET_NAME} HTTP:${HTTP_STATUS} 通知済み"
+            echo "${CURRENT_TIME} [RECOVER] ${TARGET_NAME} HTTP:${HTTP_STATUS} 通知済み（${NOTIFY_PATH}）"
         else
             echo "${CURRENT_TIME} [RECOVER] ${TARGET_NAME} HTTP:${HTTP_STATUS} 通知に失敗（次回に再送）"
         fi
@@ -102,7 +100,7 @@ HTTPコード: ${HTTP_STATUS:-タイムアウト}
 検知時刻: ${CURRENT_TIME}"
 if send_line "${MSG}"; then
     echo "DOWN" > "${STATUS_FILE}"
-    echo "${CURRENT_TIME} [DOWN] ${TARGET_NAME} HTTP:${HTTP_STATUS:-N/A} 失敗${FAILS}回目 通知済み"
+    echo "${CURRENT_TIME} [DOWN] ${TARGET_NAME} HTTP:${HTTP_STATUS:-N/A} 失敗${FAILS}回目 通知済み（${NOTIFY_PATH}）"
 else
     echo "DOWN_SILENT" > "${STATUS_FILE}"
     echo "${CURRENT_TIME} [DOWN] ${TARGET_NAME} HTTP:${HTTP_STATUS:-N/A} 失敗${FAILS}回目 通知に失敗（次回に再送）"
