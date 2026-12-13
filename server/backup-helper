@@ -39,6 +39,7 @@ CONFIG_TARGETS=(
     home/appuser/monitor_dell.sh
     home/appuser/.config/monitor
     usr/local/sbin
+    usr/local/lib/notify
 )
 TOMCAT_TARGETS=(
     var/lib/tomcat10
