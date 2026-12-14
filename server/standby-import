@@ -2,79 +2,146 @@
 # standby-import（切り戻しの2つめ。HP で root として実行）
 #
 # 使い方:
-#   sudo standby-import <tar> <ハッシュ64桁>           確かめて、HP のアプリを止めて戻し、起動して比べる
-#   sudo standby-import <tar> <ハッシュ64桁> --list    確かめて、中身の一覧を出すだけ（何も変えない）
+#   sudo standby-import --verify-base <目録> <ハッシュ64桁>  Dell が本番のうちに、HP の5つのフォルダーと見張る場所が
+#                                                           昇格したときの目録と同じか（同じ世代から戻せたか）を確かめる
+#   sudo standby-import <束> <ハッシュ64桁> --list           束を確かめるだけ（何も変えない）
+#   sudo standby-import <束> <ハッシュ64桁>                  確かめて、HP のアプリを止め、控えを取ってから戻し、比べて起動する
+#   sudo standby-import --undo <控えのフォルダー>            戻す前の状態に戻す（失敗したとき。表示された場所を使う）
 #
-# tar は Dell の standby-export が作ったもの（持ち主は番号のまま。HP と Dell で appuser は同じ 1001）。
-# 中身が、戻してよい5つのフォルダーの中だけであることを確かめてから戻す。
-# 動いているアプリの DB を上書きしないよう、アプリを止めてから戻す。nginx が止まっていれば起動する。
-# 起動するのは、HP で自動起動（enabled）になっているものだけ。
+# 束は Dell の standby-export が作ったもの。戻すのは5つのフォルダーの中だけ（作られた・変わったものを書き、消えたものを消す）。
+# 戻す前に、HP の該当するファイルが昇格したときと同じであることを確かめる（違えば何も変えずに止まる）。
+# 戻した後に、該当するファイルが Dell の最後の状態と同じ（中身・持ち主・権限）であることを確かめる。
+# 起動するのは、HP で自動起動（enabled）になっているものだけ。nginx が止まっていれば起動する。
 set -uo pipefail
 
-TAR="${1:-}"; WANT="${2:-}"; MODE="${3:-}"
-[ -n "$TAR" ] && [ -n "$WANT" ] || { sed -n '2,11p' "$0"; exit 2; }
-case "$MODE" in ""|--list) ;; *) sed -n '2,11p' "$0"; exit 2 ;; esac
+LOG=/var/log/standby_import.log
+SBM="${SBM:-/usr/local/sbin/standby-manifest}"
+FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
+MODE=import; [ "${1:-}" = --verify-base ] && MODE=verify-base; [ "${1:-}" = --undo ] && MODE=undo
+[ "${3:-}" = --list ] && MODE=list
+log() { printf '%s [import %s] %s\n' "$(date '+%F %T')" "$MODE" "$*" | tee -a "$LOG"; }
+die() { log "NG: $*"; exit 1; }
+sbm() { "$SBM" "$@" 2>&1 | while IFS= read -r l; do log "  $l"; done; return "${PIPESTATUS[0]}"; }
+usage() { sed -n '2,15p' "$0"; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
+[ -x "$SBM" ] || { echo "$SBM がない" >&2; exit 2; }
 cd /
 
-LOG=/var/log/standby_import.log
-FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
-ALLOW='^(srv/students|srv/flask|var/www|home/appuser/students_deployer|home/appuser/apps)/'
-log() { printf '%s [import%s] %s\n' "$(date '+%F %T')" "${MODE:+ list}" "$*" | tee -a "$LOG"; }
-die() { log "NG: $*"; exit 1; }
+stop_apps() {
+  log "===== HP のアプリを止める ====="
+  for u in $(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend --plain | awk '{print $1}'); do
+    systemctl stop "$u"
+  done
+  for u in $FIXED; do systemctl is-active --quiet "$u" && systemctl stop "$u"; done
+  log "止めた"
+}
 
-[ -s "$TAR" ] || die "$TAR がない"
-H=$(sha256sum "$TAR" | cut -c1-64)
-[ "$H" = "$WANT" ] || die "ハッシュが違う（$H）"
-log "tar: $TAR（ハッシュ一致）"
-N=$(tar -tf "$TAR" | wc -l)
-BAD=$(tar -tf "$TAR" | grep -vE "$ALLOW" | head -5)
-[ -z "$BAD" ] || die "戻してよい場所の外のファイルが入っている: $(echo $BAD)"
-tar -tvf "$TAR" | grep -E '^[^-]' | head -3 | grep -q . && die "通常のファイル以外（リンクなど）が入っている"
-log "中身: $N 件、すべて5つのフォルダーの中の通常のファイル"
-tar -tf "$TAR" | grep -E '\.(db|sqlite|sqlite3|mv\.db)$' | while read -r f; do log "  DB: /$f"; done
+start_and_check() {
+  log "===== 自動起動になっているものを起動する ====="
+  START=$(systemctl list-unit-files 'flask_*' 'streamlit_*' 'spring_*' $(for f in $FIXED; do echo "$f.service"; done) --state=enabled --no-legend | awk '{print $1}')
+  NG=""
+  for u in $START; do systemctl start "$u" || NG="$NG $u"; done
+  log "起動した: $(echo $START | wc -w) 件${NG:+（失敗:$NG）}"
+  systemctl is-active --quiet nginx || { systemctl start nginx && log "nginx を起動した"; }
 
-if [ "$MODE" = "--list" ]; then
-  log "（--list なので何も変えていない）"
+  log "===== HTTP の番号を確かめる（Spring の起動を待つ。最大4分） ====="
+  chk() { printf '%s %s\n' "$(curl -sk -o /dev/null -m 15 -w '%{http_code}' --resolve telcation.f5.si:443:127.0.0.1 "https://telcation.f5.si$1")" "$1"; }
+  OUT="/var/log/standby_import_codes_$(date +%Y%m%d_%H%M%S).txt"
+  for i in $(seq 1 "${WAIT_TRIES:-16}"); do
+    { for f in /etc/nginx/students.d/*.conf; do chk "$(grep -oE 'location [^ ]+' "$f" | head -n 1 | awk '{print $2}')"; done; } | LC_ALL=C sort -k2 > "$OUT.apps"
+    bad=$(grep -cE '^(000|502|503|504) ' "$OUT.apps")
+    [ "$bad" = 0 ] && break
+    [ "$i" = "${WAIT_TRIES:-16}" ] && break
+    log "まだ答えないアプリ $bad 件（${i}回目、15秒待つ）"; sleep 15
+  done
+  for p in / /teacher/ /students/ /community/ /tools/ /reactive-chat/ /polling-chat/ /cloud/; do chk "$p"; done > "$OUT.main"
+  cat "$OUT.main" "$OUT.apps" > "$OUT"; rm -f "$OUT.apps" "$OUT.main"
+  log "番号の内訳: $(awk '{print $1}' "$OUT" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')（一覧 $OUT）"
+  grep -E '^(000|5[0-9][0-9]) ' "$OUT" | while read -r l; do log "要確認: $l"; done
+  fl=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
+  log "失敗したユニット: ${fl:-なし}"
+}
+
+check_hash() {  # $1 ファイル $2 期待する64桁
+  [ -s "$1" ] || die "$1 がない"
+  [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die "ハッシュは64桁の16進数で"
+  local h; h=$(sha256sum "$1" | cut -c1-64)
+  [ "$h" = "$2" ] || die "ハッシュが違う（$h）"
+}
+
+# ---------------------------------------------------------------- 戻す前の状態に戻す
+if [ "$MODE" = undo ]; then
+  U="${2:-}"; [ -n "$U" ] && [ -s "$U/undo.tar" ] && [ -f "$U/undo_new.jsonl" ] || usage
+  stop_apps
+  log "===== 控え $U に戻す ====="
+  sbm undo "$U" || die "控えに戻せなかった（$U を残してある。手作業で確かめる）"
+  start_and_check
+  log ">>> 控えに戻した。Dell の本番を再開するか、原因を直してから standby-import をやり直す"
   exit 0
 fi
 
-log "===== HP のアプリを止める ====="
-for u in $(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend --plain | awk '{print $1}'); do
-  systemctl stop "$u"
+# ---------------------------------------------------------------- 同じ世代から戻せたか
+if [ "$MODE" = verify-base ]; then
+  M="${2:-}"; W="${3:-}"; [ -n "$M" ] && [ -n "$W" ] || usage
+  check_hash "$M" "$W"
+  log "目録: $M（ハッシュ一致）。HP の5つのフォルダーと見張る場所を比べる（SHA256。1〜2分）"
+  sbm verify "$M"; rc=$?
+  [ "$rc" = 0 ] || die "HP が昇格したときの状態と違う（上の一覧）。このまま standby-import すると戻せない"
+  log "OK：HP は昇格したときの状態と同じ（中身）。持ち主・権限だけの違いは上に警告として出る"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- 束を確かめる
+TAR="${1:-}"; WANT="${2:-}"
+[ -n "$TAR" ] && [ -n "$WANT" ] || usage
+case "${3:-}" in ""|--list) ;; *) usage ;; esac
+check_hash "$TAR" "$WANT"
+D=$(mktemp -d "/var/tmp/standby-import-$(date +%Y%m%d_%H%M%S)-XXXX") || die "作業のフォルダーを作れない"
+chmod 700 "$D"
+log "束: $TAR（ハッシュ一致）→ $D に展開"
+for m in $(tar -tf "$TAR"); do
+  case "$m" in base.jsonl|after.jsonl|changed.tar|deleted.jsonl|affected.lst|changed.lst) ;; *) die "束に知らないもの: $m" ;; esac
 done
-for u in $FIXED; do systemctl is-active --quiet "$u" && systemctl stop "$u"; done
-log "止めた"
+tar -xf "$TAR" -C "$D" --no-same-owner || die "束を展開できない"
+sbm check-bundle "$D" || die "束の検査に失敗"
+tr '\0' '\n' < "$D/changed.lst" | grep -E '\.(db|sqlite|sqlite3)$' | while read -r f; do log "  DB: $f"; done
+
+log "===== HP の該当するファイルが、昇格したときと同じか ====="
+sbm verify "$D/base.jsonl" "$D/affected.lst"; rc=$?
+[ "$rc" = 0 ] || die "HP の該当するファイルが昇格したときと違う。何も変えていない（同じ世代から戻したか、standby-import --verify-base で確かめる）"
+
+if [ "$MODE" = list ]; then
+  log "（--list なので何も変えていない。$D は消してよい）"
+  exit 0
+fi
+
+stop_apps
+
+log "===== 控えを取る（上書き・削除するもの） ====="
+U="$D/undo"
+sbm undo-prepare "$D/affected.lst" "$U" || die "控えを取れなかった。何も変えていない（アプリは止めたまま。start するなら手作業で）"
+log ">>> 失敗したときは  sudo standby-import --undo $U  で、戻す前の状態に戻せる"
 
 log "===== 戻す ====="
-tar -xpf "$TAR" -C / --numeric-owner || die "展開に失敗"
-tar -tf "$TAR" | sed 's#^#/#' | xargs -d '\n' chown -h 1001:1001
-log "戻した（$N 件、持ち主は appuser にそろえた）"
+tar -xpf "$D/changed.tar" -C / --numeric-owner || die "展開に失敗。  sudo standby-import --undo $U  で戻す"
+sbm delete "$D/deleted.jsonl" || die "消すのに失敗。  sudo standby-import --undo $U  で戻す"
 
-log "===== 自動起動になっているものを起動する ====="
-START=$(systemctl list-unit-files 'flask_*' 'streamlit_*' 'spring_*' $(for f in $FIXED; do echo "$f.service"; done) --state=enabled --no-legend | awk '{print $1}')
-NG=""
-for u in $START; do systemctl start "$u" || NG="$NG $u"; done
-log "起動した: $(echo $START | wc -w) 件${NG:+（失敗:$NG）}"
-systemctl is-active --quiet nginx || { systemctl start nginx && log "nginx を起動した"; }
+log "===== 戻した後が Dell の最後の状態と同じか（中身・持ち主・権限） ====="
+sbm verify "$D/after.jsonl" "$D/affected.lst" --strict || die "Dell の最後の状態と違う。  sudo standby-import --undo $U  で戻す"
 
-log "===== HTTP の番号を確かめる（Spring の起動を待つ。最大4分） ====="
-chk() { printf '%s %s\n' "$(curl -sk -o /dev/null -m 15 -w '%{http_code}' --resolve telcation.f5.si:443:127.0.0.1 "https://telcation.f5.si$1")" "$1"; }
-OUT="/var/log/standby_import_codes_$(date +%Y%m%d_%H%M%S).txt"
-for i in $(seq 1 "${WAIT_TRIES:-16}"); do
-  { for f in /etc/nginx/students.d/*.conf; do chk "$(grep -oE 'location [^ ]+' "$f" | head -n 1 | awk '{print $2}')"; done; } | LC_ALL=C sort -k2 > "$OUT.apps"
-  bad=$(grep -cE '^(000|502|503|504) ' "$OUT.apps")
-  [ "$bad" = 0 ] && break
-  [ "$i" = "${WAIT_TRIES:-16}" ] && break
-  log "まだ答えないアプリ $bad 件（${i}回目、15秒待つ）"; sleep 15
-done
-for p in / /teacher/ /students/ /community/ /tools/ /reactive-chat/ /polling-chat/ /cloud/; do chk "$p"; done > "$OUT.main"
-cat "$OUT.main" "$OUT.apps" > "$OUT"; rm -f "$OUT.apps" "$OUT.main"
-log "番号の内訳: $(awk '{print $1}' "$OUT" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')（一覧 $OUT）"
-grep -E '^(000|5[0-9][0-9]) ' "$OUT" | while read -r l; do log "要確認: $l"; done
-fl=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
-log "失敗したユニット: ${fl:-なし}"
+log "===== 戻した SQLite の検査 ====="
+ng=0; k=0
+while IFS= read -r -d '' f; do
+  case "$f" in *.mv.db) continue ;; *.db|*.sqlite|*.sqlite3) ;; *) continue ;; esac
+  k=$((k+1))
+  r=$(sqlite3 -readonly "$f" 'PRAGMA integrity_check;' 2>&1 | head -1)
+  [ "$r" = ok ] || { log "  $r  $f"; ng=1; }
+done < "$D/changed.lst"
+[ "$ng" = 0 ] || die "SQLite に ok 以外がある。  sudo standby-import --undo $U  で戻す"
+log "SQLite: $k 件 ok"
+
+start_and_check
 log ">>> 残りの手作業: (1) ルーターの転送 80・443 を 192.168.3.200 に戻す"
 log ">>>               (2) Windows で hosts の切り替え（管理者で hosts-switch.ps1 -To HP）"
 log ">>>               (3) Dell で  sudo standby-promote --cleanup（待機に戻す）"
-log ">>>               (4) tar の写し（HP の $TAR、Windows、Dell の /var/tmp）を消す"
+log ">>>               (4) 束の写し（HP の $TAR、Windows、Dell の /var/tmp）と $D を消す（DB が入っている）"

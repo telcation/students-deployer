@@ -2,46 +2,66 @@
 # standby-export（切り戻しの1つめ。本番を務めた Dell で root として実行）
 #
 # 使い方:
-#   sudo standby-export --list   止めずに、HP に戻すファイルの一覧だけを出す
-#   sudo standby-export          本番のサービスを止めて、起動した後に変わったファイルを tar にする
+#   sudo standby-export --manifest   止めずに、昇格したときの目録を写す（HP で standby-import --verify-base に使う）
+#   sudo standby-export --list       止めずに、HP に戻すものを数えるだけ（見張る場所が変わっていないかも見る）
+#   sudo standby-export              本番のサービスを止めて、戻す束（tar）を作る
 #
-# 戻すのは、standby-promote が起動の前に作った目印（/var/tmp/standby_promoted_at）より後に
-# 変わったファイル（5つのフォルダーの中、__pycache__ を除く）。tar は持ち主を番号のまま記録する
-# （HP と Dell で appuser は同じ 1001、場所も同じ）。
-# 次: tar を Windows を通して HP に送り、HP で sudo standby-import <tar> <ハッシュ>
+# standby-promote が起動の直前に作った目録（/var/tmp/standby_manifest.jsonl）といまを比べ、5つのフォルダーの中で
+# 作られた・変わった（SHA256 で比べる。mtime を保った書き換えも拾う）・消えた（改名の元も）ものを割り出す。
+# 束には、変わったものの tar（持ち主は番号のまま）・消すものの一覧・昇格したときと今の目録が入る。
+# 見張る場所（nginx の students.d・アプリのユニット・/etc/students-deployer・Tomcat）が変わっていたら止まる。
+# 次: 束を Windows を通して HP に送り、HP で sudo standby-import <束> <ハッシュ>
 set -uo pipefail
 
 MODE="${1:-}"
-case "$MODE" in ""|--list) ;; *) sed -n '2,12p' "$0"; exit 2 ;; esac
+case "$MODE" in ""|--list|--manifest) ;; *) sed -n '2,15p' "$0"; exit 2 ;; esac
 [ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
 cd /
 
 LOGDIR=/home/ksk/logs; LOG="$LOGDIR/standby_promote.log"
-MARK=/var/tmp/standby_promoted_at
+MAN=/var/tmp/standby_manifest.jsonl
+SBM="${SBM:-/usr/local/sbin/standby-manifest}"
+OWNER="${OWNER:-ksk:ksk}"
 DIRS="/srv/students /srv/flask /var/www /home/appuser/students_deployer /home/appuser/apps"
 FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
-log() { printf '%s [export%s] %s\n' "$(date '+%F %T')" "${MODE:+ list}" "$*" | tee -a "$LOG"; }
+mkdir -p "$LOGDIR"
+log() { printf '%s [export%s] %s\n' "$(date '+%F %T')" "${MODE:+ ${MODE#--}}" "$*" | tee -a "$LOG"; }
 die() { log "NG: $*"; exit 1; }
+sbm() { "$SBM" "$@" 2>&1 | while IFS= read -r l; do log "  $l"; done; return "${PIPESTATUS[0]}"; }
 
-[ -f "$MARK" ] || die "目印 $MARK がない（standby-promote --promote で本番にした機械ではない？）"
-log "目印（起動した時刻）: $(date -r "$MARK" '+%F %T')"
+[ -s "$MAN" ] || die "目録 $MAN がない（standby-promote --promote で本番にした機械ではない？）"
+[ -x "$SBM" ] || die "$SBM がない"
+log "目録（昇格したとき）: $MAN（$(date -r "$MAN" '+%F %T')、ハッシュ $(sha256sum "$MAN" | cut -c1-16)…）"
 for d in $DIRS; do [ -d "$d" ] || die "$d がない"; done
 
-LIST=$(mktemp)
-trap 'rm -f "$LIST"' EXIT
-
-collect() {
-  find $DIRS -xdev -type f -newer "$MARK" -not -path '*/__pycache__/*' | sort > "$LIST"
-  log "戻すファイル: $(wc -l < "$LIST") 件"
-  log "  内訳（拡張子）: $(sed -E 's#.*/##; s#.*\.##' "$LIST" | sort | uniq -c | sort -rn | head -8 | tr -s ' ' | tr '\n' ' ')"
-  grep -E '\.(db|sqlite|sqlite3|mv\.db)$' "$LIST" | while read -r f; do log "  DB: $f"; done
-}
-
-if [ "$MODE" = "--list" ]; then
-  collect
-  log "（--list なので止めていない。本番を止めてから、もう一度オプションなしで実行する）"
+if [ "$MODE" = "--manifest" ]; then
+  OUT="/var/tmp/standby-manifest-$(date +%Y%m%d_%H%M%S).jsonl"
+  cp "$MAN" "$OUT" && chown "$OWNER" "$OUT" && chmod 600 "$OUT" || die "写せなかった"
+  H=$(sha256sum "$OUT" | cut -c1-64)
+  log "写した: $OUT"
+  log "ハッシュ: $H"
+  log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") home-admin:"
+  log ">>>      HP で  sudo standby-import --verify-base ~/$(basename "$OUT") $H"
   exit 0
 fi
+
+WORK=$(mktemp -d /var/tmp/standby-export-work.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+
+if [ "$MODE" = "--list" ]; then
+  log "===== いまと昇格したときの目録を比べる（止めていない。動いている間の数なので、止めた後とは少し違う） ====="
+  sbm diff "$MAN" "$WORK"; rc=$?
+  [ "$rc" = 0 ] || die "このままでは戻せない（上の NG。終了コード $rc）"
+  log "（--list なので止めていない。HP の準備ができたら、オプションなしで実行する）"
+  exit 0
+fi
+
+log "===== 止める前の確認（見張る場所が変わっていないか。止めてから気づくと、外から止まったままになる） ====="
+sbm diff "$MAN" "$WORK"; rc=$?
+[ "$rc" = 3 ] && die "見張る場所が変わっている。止めずに終わる（上の一覧を手作業で HP に反映する方法を決めてから）"
+[ "$rc" = 4 ] && die "自動では戻せない変化がある。止めずに終わる"
+[ "$rc" = 0 ] || die "比べられなかった（終了コード $rc）"
+rm -rf "$WORK"; WORK=$(mktemp -d /var/tmp/standby-export-work.XXXXXX)
 
 log "===== 本番のサービスを止める（ここから外からは止まる） ====="
 for u in $(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend --plain | awk '{print $1}'); do
@@ -52,17 +72,49 @@ n=$(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-
 [ "$n" = 0 ] || die "止まっていない受講者のアプリがある（$n 件）"
 log "止めた"
 
-log "===== 起動した後に変わったファイルを tar にする ====="
-collect
-[ -s "$LIST" ] || die "戻すファイルがない"
-OUT="/var/tmp/standby-return-$(date +%Y%m%d_%H%M%S).tar"
-tar -cpf "$OUT" --numeric-owner -T "$LIST" 2>&1 | grep -v 'Removing leading' || true
-[ -s "$OUT" ] || die "tar を作れなかった"
-c=$(tar -tf "$OUT" | wc -l); [ "$c" = "$(wc -l < "$LIST")" ] || die "tar の件数（$c）が一覧と違う"
-chown ksk:ksk "$OUT"; chmod 600 "$OUT"
+log "===== SQLite の書きかけ（-wal）を本体に書き込む ====="
+c=0
+while IFS= read -r -d '' w; do
+  db="${w%-wal}"
+  [ -f "$db" ] || continue
+  sqlite3 "$db" 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null || die "checkpoint に失敗: $db"
+  c=$((c+1))
+done < <(find $DIRS -xdev -type f -name '*-wal' -print0)
+nw=$(find $DIRS -xdev -type f \( -name '*-wal' -o -name '*-journal' \) -size +0 | head -5)
+[ -z "$nw" ] || die "書きかけが残っている SQLite がある: $(echo $nw)"
+log "checkpoint: $c 件（書きかけは残っていない）"
+
+log "===== 昇格したときの目録と比べる（SHA256。1〜2分） ====="
+sbm diff "$MAN" "$WORK"; rc=$?
+[ "$rc" = 0 ] || die "このままでは戻せない（終了コード $rc）。Dell の本番を再開するなら  sudo systemctl start nginx  と止めたアプリの start"
+
+log "===== 変わった SQLite の検査 ====="
+ng=0; k=0
+while IFS= read -r -d '' f; do
+  case "$f" in *.db|*.sqlite|*.sqlite3) ;; *) continue ;; esac
+  case "$f" in *.mv.db) continue ;; esac
+  k=$((k+1))
+  r=$(sqlite3 -readonly "$f" 'PRAGMA integrity_check;' 2>&1 | head -1)
+  [ "$r" = ok ] || { log "  $r  $f"; ng=1; }
+done < "$WORK/changed.lst"
+[ "$ng" = 0 ] || die "SQLite に ok 以外がある"
+log "SQLite: $k 件 ok（H2 の .mv.db は、アプリを止めているので閉じた状態）"
+
+log "===== 束を作る ====="
+TS=$(date +%Y%m%d_%H%M%S)
+B="$WORK/bundle"; mkdir -m 700 "$B"
+cp "$MAN" "$B/base.jsonl"
+mv "$WORK/after.jsonl" "$WORK/deleted.jsonl" "$WORK/changed.lst" "$WORK/affected.lst" "$B/"
+tar --null --no-recursion --numeric-owner -cpf "$B/changed.tar" -T "$B/changed.lst" 2> "$WORK/tar.err"; rc=$?
+grep -v 'Removing leading' "$WORK/tar.err" | while IFS= read -r l; do log "  tar: $l"; done
+[ "$rc" = 0 ] || die "変わったものの tar を作れなかった（終了コード $rc）"
+sbm check-bundle "$B" || die "束の検査に失敗"
+OUT="/var/tmp/standby-return-$TS.tar"
+tar -cf "$OUT" -C "$B" base.jsonl after.jsonl changed.tar deleted.jsonl affected.lst changed.lst || die "束を作れなかった"
+chown "$OWNER" "$OUT"; chmod 600 "$OUT"
 H=$(sha256sum "$OUT" | cut -c1-64)
-log "tar: $OUT（$c 件、$(du -h "$OUT" | cut -f1)）"
+log "束: $OUT（$(du -h "$OUT" | cut -f1)）"
 log "ハッシュ: $H"
 log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") home-admin:"
 log ">>>      HP で  sudo standby-import ~/$(basename "$OUT") $H"
-log ">>> この tar には DB（受講者の情報）が入っている。戻し終わったら、Dell・Windows・HP の写しを消す"
+log ">>> この束には DB（受講者の情報）が入っている。戻し終わったら、Dell・Windows・HP の写しを消す"

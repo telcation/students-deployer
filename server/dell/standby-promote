@@ -20,6 +20,9 @@
 # 戻さないもの: ssh のホスト鍵と sshd の設定、ufw の規則、backup-helper・デプロイの門番・runtime_update.sh、
 #   appuser の .ssh・.config・バックアップと監視のスクリプト、logrotate（どれも HP の役目）
 # 起動するもの: HP で自動起動になっていたもの（server_config の multi-user.target.wants にあるもの）だけ
+# 目録: 起動の直前に、5つのフォルダーと見張る場所の目録（standby-manifest）を /var/tmp/standby_manifest.jsonl に作る。
+#   切り戻し（standby-export・standby-import）は、これと比べて作られた・変わった・消えたものを割り出す
+# swap: 復号の前に swapoff し（平文が swap に出ないように）、復号したものを消した後に swapon する
 set -uo pipefail
 
 MODE="${1:-}"
@@ -37,6 +40,9 @@ WORK=/dev/shm/restore
 CFG=/root/restore-config
 KEYMNT=/mnt/keyusb
 MARK=/var/tmp/standby_promoted_at
+MAN=/var/tmp/standby_manifest.jsonl
+SWAPMARK=/var/tmp/standby_swapoff
+SBM="${SBM:-/usr/local/sbin/standby-manifest}"
 HP_TOMCAT_ID=984
 APPUSER_ID=1001
 FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
@@ -52,6 +58,7 @@ die()  {
   log "NG: $*"
   if [ -z "$DRY" ]; then
     rm -rf "$WORK" "$CFG"
+    swap_back
     findmnt -n "$KEYMNT" >/dev/null 2>&1 && { umount "$KEYMNT" && rmdir "$KEYMNT"; log "予備の鍵の USB のマウントを外した。USB を抜いてください"; }
     log "復号したもの（$WORK・$CFG）は消した。途中まで戻したデータは、sudo standby-promote --cleanup で待機に戻せる"
   fi
@@ -59,6 +66,10 @@ die()  {
 }
 run()  { log "+ $*"; [ -n "$DRY" ] && return 0; "$@" || die "失敗: $*"; }
 runq() { [ -n "$DRY" ] && { log "+ $*"; return 0; }; "$@" >/dev/null 2>&1 || true; }
+swap_back() {  # 復号したものを消した後に呼ぶ
+  [ -e "$SWAPMARK" ] || return 0
+  if swapon -a; then rm -f "$SWAPMARK"; log "swap を戻した（swapon -a）"; else log "注意: swapon -a に失敗（手作業で swapon -a）"; fi
+}
 
 app_units() {  # いま /etc/systemd/system にある受講者のアプリのユニット
   ls /etc/systemd/system 2>/dev/null | grep -E '^(flask|streamlit|spring)_.*\.service$' || true
@@ -82,7 +93,8 @@ cleanup() {
   runq rm -rf /srv/students /srv/flask
   if [ -d /var/www.ubuntu-default ]; then run rm -rf /var/www; run mv /var/www.ubuntu-default /var/www; fi
   if [ -d /var/lib/tomcat10.ubuntu-default ]; then run rm -rf /var/lib/tomcat10; run mv /var/lib/tomcat10.ubuntu-default /var/lib/tomcat10; fi
-  runq rm -rf /etc/students-deployer /etc/letsencrypt "$WORK" "$CFG" "$MARK"
+  runq rm -rf /etc/students-deployer /etc/letsencrypt "$WORK" "$CFG" "$MARK" "$MAN"
+  [ -n "$DRY" ] || swap_back
   if [ -d /home/appuser ]; then
     if [ -n "$DRY" ]; then log "+ /home/appuser の中を、.bashrc・.profile・.bash_logout 以外すべて消す"
     else find /home/appuser -mindepth 1 -maxdepth 1 ! -name .bashrc ! -name .profile ! -name .bash_logout -exec rm -rf {} +; fi
@@ -112,6 +124,7 @@ for d in srv_students students_deployer www srv_flask apps; do [ -d "$SRC/$d" ] 
 for a in $ARCH; do [ -s "$SRC/$a/$a.tar.gz.age" ] || die "$SRC/$a/$a.tar.gz.age がない"; done
 n=$(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend 2>/dev/null | wc -l)
 [ "$n" = 0 ] || die "受講者のアプリがすでに $n 件動いている（--cleanup してから）"
+[ -x "$SBM" ] || die "$SBM がない（リポジトリの server/standby-manifest を置く）"
 if [ -z "${NOLOCK:-}" ]; then
   exec 8< "$LOGDIR/backup_transaction.lock" || die "バックアップのロックのファイルが開けない"
   flock -n 8 || die "バックアップか Google Drive への保存の最中（終わってから）"
@@ -137,6 +150,10 @@ log "鍵: $KEY"
 
 # ---------------------------------------------------------------- 復号
 step "暗号化の4つを確かめて復号する"
+if [ -n "$(swapon --show=NAME --noheadings 2>/dev/null)" ]; then
+  if [ -n "$DRY" ]; then log "+ swapoff -a（復号した平文が swap に出ないように）"
+  else touch "$SWAPMARK"; swapoff -a || die "swapoff に失敗（メモリが足りない？）"; log "swap を止めた（swapoff -a。復号したものを消したら戻す）"; fi
+fi
 run mkdir -p -m 700 "$WORK"
 for a in $ARCH; do
   f="$SRC/$a/$a.tar.gz.age"
@@ -227,6 +244,15 @@ if [ "$MODE" = "--check" ]; then
   run sed -i -E 's/^(LINE_CHANNEL_ACCESS_TOKEN|LINE_NOTIFY_TO)=.*/\1=DUMMY-standby-check/' "$SE"
 fi
 
+# ---------------------------------------------------------------- 目録
+step "目録を作る（切り戻しで比べる元。SHA256。1〜2分）"
+if [ -n "$DRY" ]; then log "+ $SBM build $MAN"
+else
+  "$SBM" build "$MAN" 2>&1 | while IFS= read -r l; do log "  $l"; done
+  [ "${PIPESTATUS[0]}" = 0 ] && [ -s "$MAN" ] || die "目録を作れなかった"
+  touch "$MARK"   # 昇格した時刻の記録（目録の前の版の切り戻しが使っていた目印。いまは記録だけ）
+fi
+
 # ---------------------------------------------------------------- 起動
 step "HP で自動起動になっていたものを起動する"
 W="$CFG/etc/systemd/system/multi-user.target.wants"
@@ -236,7 +262,6 @@ for u in nginx.service tomcat10.service $(for f in $FIXED; do echo "$f.service";
   if [ -e "$W/$u" ] || [ -L "$W/$u" ]; then START="$START $u"; else SKIP="$SKIP ${u%.service}"; fi
 done
 [ -n "$DRY" ] || log "起動しない（HP で止めてあった）:${SKIP:- なし}"
-[ -n "$DRY" ] || touch "$MARK"   # 切り戻しで「これより後に変わったファイル」を見分ける目印（起動の前に作る）
 NG_START=""
 for u in $START; do
   if [ -n "$DRY" ]; then log "+ systemctl start $u"
@@ -270,6 +295,7 @@ if [ -z "$DRY" ]; then
 fi
 
 # ---------------------------------------------------------------- 仕上げ
+if [ -z "$DRY" ]; then rm -rf "$WORK"; log "復号したもの（$WORK）を消した"; swap_back; fi
 if [ "$MODE" = "--promote" ]; then
   step "外に開ける"
   run ufw allow 80,443/tcp comment 'standby promoted'
