@@ -1,0 +1,389 @@
+#!/usr/bin/python3
+# standby-manifest（ウォームスタンバイの切り戻しの共通の道具。Dell と HP の /usr/local/sbin に root 755 で置く）
+#
+# 本番のデータの「目録」（種類・パス・大きさ・持ち主・権限・SHA256）を作り、比べる。
+# standby-promote・standby-export（Dell）と standby-import（HP）から呼ぶ。人が直接使うことはふつうない。
+#
+#   standby-manifest build OUT                 いまの状態の目録を OUT に書く
+#   standby-manifest diff BASE OUTDIR          BASE（昇格したときの目録）といまを比べ、OUTDIR に
+#                                              after.jsonl（いまの目録）・changed.lst（作られた・変わった。NUL 区切り）・
+#                                              deleted.jsonl（消えた）・affected.lst（両方。NUL 区切り）を書く
+#                                              終了コード 0 正常、3 見張る場所が変わった、4 戻せない変化（リンクなど）
+#   standby-manifest verify MAN [PATHS]        いまが目録 MAN と同じか（PATHS を付けると、その NUL 区切りの一覧だけ。
+#                                              一覧にあって目録にないパスは「ないこと」を確かめる）。中身が違えば 1、
+#                                              持ち主・権限だけ違えば警告を出して 0（--strict で 1）
+#   standby-manifest check-bundle DIR          export の束（DIR に展開したもの）が安全か（場所・種類・一覧の一致）
+#   standby-manifest delete DELETED            deleted.jsonl のとおり消す（ファイル・リンクを先に、フォルダーは深い順に rmdir）
+#   standby-manifest undo-prepare AFFECTED DIR 上書き・削除の前の控え（DIR/undo.tar と、新しく作られる予定のパスの一覧）
+#   standby-manifest undo DIR                  控えに戻す（新しく作られたものを消し、undo.tar を展開）
+#
+# 対象：平文の5フォルダー（戻す場所）と、見張る場所（代理運用中に変わってはいけない場所。変わったら export は止まる）
+# 対象外（決めて外したもの）：__pycache__・*.pyc、SQLite の -wal・-shm・-journal、/home/appuser の H2（ecsite_db.mv.db・taskdb.mv.db。
+#   2026-12-14 に「保存もバックアップもしない」と決めた。ec-site は受講者のアプリで重要度が低く、TaskList はテキストのサンプル）
+import hashlib, json, os, stat, subprocess, sys, tarfile, time
+
+DATA = ["/srv/students", "/srv/flask", "/var/www", "/home/appuser/students_deployer", "/home/appuser/apps"]
+WATCH = ["/etc/nginx/students.d", "/etc/students-deployer", "/var/lib/tomcat10/webapps",
+         "/var/lib/tomcat10/data", "/etc/systemd/system"]
+FIXED = ["teacher", "students", "students_admin", "community_app", "tools", "reactive-chat", "polling-chat"]
+UNIT_DIR = "/etc/systemd/system"
+PREFIX = os.environ.get("SBM_PREFIX", "")  # 試験のときだけ使う（実機では空）
+
+
+def real(p):
+    return PREFIX + p
+
+
+def unit_ok(name):
+    base = name[:-2] if name.endswith(".d") else name
+    if not base.endswith(".service"):
+        return False
+    base = base[:-8]
+    return base.split("_")[0] in ("flask", "streamlit", "spring") or base in FIXED
+
+
+def excluded(p):
+    parts = p.split("/")
+    # SQLite の -wal・-shm・-journal は対象外（export は止めた後に checkpoint し、-wal が空であることを確かめる）
+    return "__pycache__" in parts or p.endswith((".pyc", "-wal", "-shm", "-journal"))
+
+
+def in_roots(p, roots):
+    return any(p == r or p.startswith(r + "/") for r in roots)
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def entry(p, hashit=True):
+    try:
+        st = os.lstat(real(p))
+    except FileNotFoundError:
+        return None
+    e = {"m": stat.S_IMODE(st.st_mode), "u": st.st_uid, "g": st.st_gid}
+    if stat.S_ISREG(st.st_mode):
+        e["t"] = "f"; e["s"] = st.st_size
+        if hashit:
+            e["h"] = sha(real(p))
+    elif stat.S_ISDIR(st.st_mode):
+        e["t"] = "d"
+    elif stat.S_ISLNK(st.st_mode):
+        e["t"] = "l"; e["l"] = os.readlink(real(p))
+    else:
+        e["t"] = "o"
+    return e
+
+
+def scan():
+    out = {}
+    for r in DATA + WATCH:
+        rr = real(r)
+        if not os.path.lexists(rr):
+            continue
+        e = entry(r)
+        if r == UNIT_DIR:  # ユニットのフォルダーは、アプリと自作の7つのユニットだけを見る
+            for name in sorted(os.listdir(rr)):
+                if not unit_ok(name):
+                    continue
+                p = r + "/" + name
+                out[p] = entry(p)
+                if out[p]["t"] == "d":
+                    walk(p, out)
+            continue
+        out[r] = e
+        if e["t"] == "d":
+            walk(r, out)
+    return out
+
+
+def walk(top, out):
+    for dp, dns, fns in os.walk(real(top)):
+        dns.sort(); fns.sort()
+        rel = dp[len(PREFIX):] if PREFIX else dp
+        keep = []
+        for d in dns:
+            p = rel + "/" + d
+            if excluded(p):
+                continue
+            out[p] = entry(p)
+            if out[p]["t"] == "d":
+                keep.append(d)
+        dns[:] = keep
+        for f in fns:
+            p = rel + "/" + f
+            if not excluded(p):
+                out[p] = entry(p)
+
+
+def write_man(path, ents):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(json.dumps({"v": 1, "created": time.strftime("%F %T"), "data": DATA, "watch": WATCH}) + "\n")
+        for p in sorted(ents):
+            d = dict(ents[p]); d["p"] = p
+            f.write(json.dumps(d, ensure_ascii=True) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def read_man(path):
+    ents = {}
+    with open(path, encoding="utf-8") as f:
+        head = json.loads(f.readline())
+        if head.get("v") != 1:
+            die("目録の形式が違う: " + path)
+        for line in f:
+            d = json.loads(line); p = d.pop("p"); ents[p] = d
+    return ents
+
+
+def read_nul(path):
+    with open(path, "rb") as f:
+        return [os.fsdecode(x) for x in f.read().split(b"\0") if x]
+
+
+def write_nul(path, paths):
+    with open(path, "wb") as f:
+        for p in paths:
+            f.write(os.fsencode(p) + b"\0")
+    os.chmod(path, 0o600)
+
+
+def die(msg, code=1):
+    print("NG: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def same_content(a, b):
+    if a["t"] != b["t"]:
+        return False
+    if a["t"] == "f":
+        return a["s"] == b["s"] and a["h"] == b["h"]
+    if a["t"] == "l":
+        return a["l"] == b["l"]
+    return True
+
+
+def same_meta(a, b):
+    return a["m"] == b["m"] and a["u"] == b["u"] and a["g"] == b["g"]
+
+
+def describe(p, a, b, verify=False):
+    if verify and a is None:
+        return "あってはいけないのにある " + p
+    if verify and b is None:
+        return "あるはずなのにない " + p
+    if verify and not same_content(a, b):
+        return "中身が違う " + p
+    if a is None:
+        return "作られた   " + p
+    if b is None:
+        return "消えた     " + p
+    if not same_content(a, b):
+        return "中身が違う " + p
+    return "持ち主・権限が違う %s（%s %o %d:%d、いま %o %d:%d）" % (
+        p, "目録" if verify else "前", a["m"], a["u"], a["g"], b["m"], b["u"], b["g"])
+
+
+def cmd_build(out):
+    write_man(out, scan())
+    n = sum(1 for _ in open(out)) - 1
+    print("目録: %s（%d 件）" % (out, n))
+
+
+def cmd_diff(base_path, outdir):
+    base = read_man(base_path)
+    cur = scan()
+    os.makedirs(outdir, mode=0o700, exist_ok=True)
+    write_man(os.path.join(outdir, "after.jsonl"), cur)
+    changed, deleted, watch, bad = [], [], [], []
+    for p in sorted(set(base) | set(cur)):
+        a, b = base.get(p), cur.get(p)
+        if a is not None and b is not None and same_content(a, b) and same_meta(a, b):
+            continue
+        if in_roots(p, WATCH):
+            watch.append(describe(p, a, b)); continue
+        if not in_roots(p, DATA):
+            bad.append("対象の外 " + p); continue
+        if b is None:
+            deleted.append(p); continue
+        if b["t"] not in ("f", "d") or (a is not None and a["t"] != b["t"]):
+            bad.append("戻せない変化（リンク・種類の変更など）: " + describe(p, a, b)); continue
+        changed.append(p)
+    # 消すもの：ファイル・リンクを先に、フォルダーは深い順
+    dl = sorted(deleted, key=lambda p: (base[p]["t"] == "d", -p.count("/"), p))
+    with open(os.path.join(outdir, "deleted.jsonl"), "w", encoding="utf-8") as f:
+        for p in dl:
+            d = dict(base[p]); d["p"] = p; f.write(json.dumps(d, ensure_ascii=True) + "\n")
+    write_nul(os.path.join(outdir, "changed.lst"), changed)
+    write_nul(os.path.join(outdir, "affected.lst"), sorted(changed + deleted))
+    newc = sum(1 for p in changed if p not in base)
+    print("作られた %d 件、変わった %d 件（うちフォルダー %d）、消えた %d 件" % (
+        newc, len(changed) - newc, sum(1 for p in changed if cur[p]["t"] == "d"), len(deleted)))
+    for p in changed:
+        if p.endswith((".db", ".sqlite", ".sqlite3", ".mv.db")):
+            print("  DB: " + p)
+    for l in watch[:20]:
+        print("  見張る場所: " + l)
+    for l in bad[:20]:
+        print("  " + l)
+    if watch:
+        print("NG: 見張る場所が %d 件変わった（代理運用中にアプリの登録・削除・設定の変更をした？）。手作業で HP に反映する必要がある" % len(watch))
+        sys.exit(3)
+    if bad:
+        print("NG: 自動では戻せない変化が %d 件ある" % len(bad))
+        sys.exit(4)
+
+
+def cmd_verify(man_path, paths_path=None, strict=False):
+    man = read_man(man_path)
+    if paths_path:
+        paths = read_nul(paths_path)
+        cur = {p: entry(p) for p in paths}
+        exp = {p: man.get(p) for p in paths}
+    else:
+        cur = scan()
+        exp = man
+    content, meta = [], []
+    for p in sorted(set(exp) | set(cur)):
+        a, b = exp.get(p), cur.get(p)
+        if a is None and b is None:
+            continue
+        if a is None or b is None or not same_content(a, b):
+            content.append(describe(p, a, b, True))
+        elif not same_meta(a, b):
+            meta.append(describe(p, a, b, True))
+    print("比べた %d 件：中身の違い %d 件、持ち主・権限だけの違い %d 件" % (len(set(exp) | set(cur)), len(content), len(meta)))
+    for l in content[:30]:
+        print("  " + l)
+    for l in meta[:10]:
+        print("  （警告）" + l)
+    if content or (strict and meta):
+        sys.exit(1)
+
+
+def cmd_check_bundle(d):
+    need = ["base.jsonl", "after.jsonl", "changed.tar", "deleted.jsonl", "affected.lst", "changed.lst"]
+    for n in need:
+        if not os.path.isfile(os.path.join(d, n)):
+            die("束に %s がない" % n)
+    changed = set(read_nul(os.path.join(d, "changed.lst")))
+    after = read_man(os.path.join(d, "after.jsonl"))
+    base = read_man(os.path.join(d, "base.jsonl"))
+    names = set()
+    with tarfile.open(os.path.join(d, "changed.tar")) as t:
+        for m in t.getmembers():
+            p = "/" + m.name.lstrip("/")
+            if ".." in m.name.split("/"):
+                die("tar に .. を含む名前: " + m.name)
+            if not (m.isfile() or m.isdir()):
+                die("tar に通常のファイルとフォルダー以外: " + m.name)
+            if not in_roots(p, DATA):
+                die("tar に戻してよい場所の外: " + p)
+            names.add(p)
+    if names != changed:
+        die("tar の中身（%d 件）と一覧（%d 件）が合わない" % (len(names), len(changed)))
+    for p in changed:
+        if p not in after:
+            die("変わったはずのものが目録にない: " + p)
+    with open(os.path.join(d, "deleted.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            p = json.loads(line)["p"]
+            if not in_roots(p, DATA) or p in after or p not in base:
+                die("消す一覧が正しくない: " + p)
+    print("束の検査 OK（変わった %d 件、消す %d 件）" % (len(changed), sum(1 for _ in open(os.path.join(d, "deleted.jsonl")))))
+
+
+def rm_entries(items):
+    """items: (path, type) を、ファイル・リンクを先に、フォルダーは深い順に消す"""
+    items = sorted(items, key=lambda x: (x[1] == "d", -x[0].count("/"), x[0]))
+    for p, t in items:
+        if not in_roots(p, DATA):
+            die("戻してよい場所の外は消さない: " + p)
+        rp = real(p)
+        if not os.path.lexists(rp):
+            continue
+        if t == "d" and os.path.isdir(rp) and not os.path.islink(rp):
+            os.rmdir(rp)  # 空でなければ失敗して止まる
+        else:
+            os.unlink(rp)
+
+
+def cmd_delete(deleted_path):
+    items = []
+    with open(deleted_path, encoding="utf-8") as f:
+        for line in f:
+            d = json.loads(line); items.append((d["p"], d["t"]))
+    rm_entries(items)
+    print("消した: %d 件" % len(items))
+
+
+def cmd_undo_prepare(affected_path, d):
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    paths = read_nul(affected_path)
+    exist = [p for p in paths if os.path.lexists(real(p))]
+    new = [p for p in paths if not os.path.lexists(real(p))]
+    write_nul(os.path.join(d, "undo_exist.lst"), exist)
+    with open(os.path.join(d, "undo_new.jsonl"), "w", encoding="utf-8") as f:
+        for p in new:
+            f.write(json.dumps({"p": p}, ensure_ascii=True) + "\n")
+    tarp = os.path.join(d, "undo.tar")
+    r = subprocess.run(["tar", "--null", "--no-recursion", "--numeric-owner", "-cpf", tarp,
+                        "-C", PREFIX or "/", "-T", "-"],
+                       input=b"".join(os.fsencode(p.lstrip("/")) + b"\0" for p in exist))
+    if r.returncode != 0:
+        die("控えの tar を作れなかった")
+    os.chmod(tarp, 0o600)
+    print("控え: %s（いまあるもの %d 件、新しく作られる予定 %d 件）" % (tarp, len(exist), len(new)))
+
+
+def cmd_undo(d):
+    new = []
+    with open(os.path.join(d, "undo_new.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            p = json.loads(line)["p"]
+            rp = real(p)
+            t = "d" if os.path.isdir(rp) and not os.path.islink(rp) else "f"
+            new.append((p, t))
+    # 新しく作られたフォルダーの中に、予定外のものがあれば rmdir が失敗して止まる
+    rm_entries(new)
+    r = subprocess.run(["tar", "-xpf", os.path.join(d, "undo.tar"), "--numeric-owner", "-C", PREFIX or "/"])
+    if r.returncode != 0:
+        die("控えの展開に失敗")
+    print("控えに戻した（消した %d 件、戻した %d 件）" % (len(new), len(read_nul(os.path.join(d, "undo_exist.lst")))))
+
+
+def main(a):
+    if os.geteuid() != 0 and not PREFIX:
+        die("root で実行してください", 2)
+    try:
+        if a[:1] == ["build"] and len(a) == 2:
+            return cmd_build(a[1])
+        if a[:1] == ["diff"] and len(a) == 3:
+            return cmd_diff(a[1], a[2])
+        if a[:1] == ["verify"] and 2 <= len(a) <= 4:
+            strict = "--strict" in a
+            rest = [x for x in a[1:] if x != "--strict"]
+            return cmd_verify(rest[0], rest[1] if len(rest) > 1 else None, strict)
+        if a[:1] == ["check-bundle"] and len(a) == 2:
+            return cmd_check_bundle(a[1])
+        if a[:1] == ["delete"] and len(a) == 2:
+            return cmd_delete(a[1])
+        if a[:1] == ["undo-prepare"] and len(a) == 3:
+            return cmd_undo_prepare(a[1], a[2])
+        if a[:1] == ["undo"] and len(a) == 2:
+            return cmd_undo(a[1])
+    except OSError as e:
+        die("%s: %s" % (type(e).__name__, e))
+    with open(__file__, encoding="utf-8") as f:
+        sys.stderr.write("".join(f.readlines()[1:20]))
+    sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
