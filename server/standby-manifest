@@ -22,7 +22,9 @@
 #   standby-manifest undo DIR                  控えに戻す（新しく作られたものを消し、undo.tar を展開）
 #
 # 対象：平文の5フォルダー（戻す場所）と、見張る場所（代理運用中に変わってはいけない場所。変わったら export は止まる）
-# 対象外（決めて外したもの）：__pycache__・*.pyc、SQLite の -wal・-shm・-journal、/home/appuser の H2（ecsite_db.mv.db・taskdb.mv.db。
+# 対象外（決めて外したもの）：__pycache__・*.pyc、SQLite の -wal・-shm・-journal、H2 の *.lock.db・*.trace.db、
+# SQLite は、バイトのハッシュ（h）に加えて中身のハッシュ（dh＝全行を書き出したもの）も記録し、中身で比べる
+#   （バックアップは .backup で写すので、中身が同じでもバイトが違う。2026-12-15 に HP で確認）、/home/appuser の H2（ecsite_db.mv.db・taskdb.mv.db。
 #   2026-12-14 に「保存もバックアップもしない」と決めた。ec-site は受講者のアプリで重要度が低く、TaskList はテキストのサンプル）
 import hashlib, json, os, stat, subprocess, sys, tarfile, time
 
@@ -49,11 +51,31 @@ def unit_ok(name):
 def excluded(p):
     parts = p.split("/")
     # SQLite の -wal・-shm・-journal は対象外（export は止めた後に checkpoint し、-wal が空であることを確かめる）
-    return "__pycache__" in parts or p.endswith((".pyc", "-wal", "-shm", "-journal"))
+    # H2 の .lock.db（動いている間だけある）と .trace.db（記録）も対象外（2026-12-15）
+    return "__pycache__" in parts or p.endswith((".pyc", "-wal", "-shm", "-journal", ".lock.db", ".trace.db"))
 
 
 def in_roots(p, roots):
     return any(p == r or p.startswith(r + "/") for r in roots)
+
+
+def dump_hash(p):
+    """SQLite（ファイルの頭で判定）なら、全行を書き出したもののハッシュ。それ以外・読めないときは None"""
+    if not p.endswith((".db", ".sqlite", ".sqlite3")) or p.endswith(".mv.db"):
+        return None
+    try:
+        with open(real(p), "rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                return None
+        import sqlite3
+        c = sqlite3.connect("file:%s?mode=ro" % real(p), uri=True, timeout=10)
+        h = hashlib.sha256()
+        for line in c.iterdump():
+            h.update(line.encode("utf-8", "surrogateescape")); h.update(b"\n")
+        c.close()
+        return h.hexdigest()
+    except Exception:
+        return None
 
 
 def sha(path):
@@ -74,6 +96,9 @@ def entry(p, hashit=True):
         e["t"] = "f"; e["s"] = st.st_size
         if hashit:
             e["h"] = sha(real(p))
+            d = dump_hash(p)
+            if d:
+                e["dh"] = d
     elif stat.S_ISDIR(st.st_mode):
         e["t"] = "d"
     elif stat.S_ISLNK(st.st_mode):
@@ -166,6 +191,8 @@ def die(msg, code=1):
 def same_content(a, b):
     if a["t"] != b["t"]:
         return False
+    if a["t"] == "f" and a.get("dh") and b.get("dh"):
+        return a["dh"] == b["dh"]  # SQLite は中身で比べる
     if a["t"] == "f":
         return a["s"] == b["s"] and a["h"] == b["h"]
     if a["t"] == "l":
@@ -316,7 +343,10 @@ def cmd_snapshot(base_path, outdir):
             with open(tmp, "rb") as f:
                 t.addfile(ti, f)
             os.unlink(tmp)
-            e = dict(after[p]); e["h"] = h; e["s"] = size; after[p] = e
+            e = dict(after[p]); e["h"] = h; e["s"] = size
+            if "dh" in e:
+                e.pop("dh")  # 写しのバイトで比べる（取り出した後の HP は、この写しのバイトと同じになる）
+            after[p] = e
     os.rmdir(tmpd)
     write_man(os.path.join(outdir, "after.jsonl"), after)
     dl = sorted(deleted, key=lambda p: (base[p]["t"] == "d", -p.count("/"), p))

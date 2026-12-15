@@ -190,6 +190,7 @@ for p in srv_students:/srv/students srv_flask:/srv/flask www:/var/www students_d
   fi
 done
 run chown root:root /var/www
+[ -e /var/www/html/index.nginx-debian.html ] || [ -n "$DRY" ] && run chown root:root /var/www/html/index.nginx-debian.html  # HP では root の持ち物（12/15 に確認）
 
 # ---------------------------------------------------------------- Tomcat・DB・秘密
 step "Tomcat・DB・秘密"
