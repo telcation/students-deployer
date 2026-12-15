@@ -6,6 +6,8 @@
 #   sudo standby-promote --promote   本当に切り替える（LINE は本物、ufw の 80・443 を外に開ける。動かしたまま）
 #   sudo standby-promote --cleanup   待機に戻す（止めて、本番のデータと秘密を消し、ufw を閉じる）
 #   DRY=1 を付けると、書き換えをせず、行う予定のコマンドだけを表示する（読むだけの確認は行う）
+#   KEEP_MANIFEST=1 を --check に付けると、待機に戻す前に目録を /var/tmp/standby_manifest.check.jsonl（root 600）に残す
+#     （HP で standby-import --verify-base と同じ比べ方をして、戻し方の違いを確かめるため。使い終わったら消す）
 #
 # 変えられる値（ふだんは付けない。Dell 以外の機械で使うとき）:
 #   SRC=      平文と暗号化のバックアップの置き場所（既定 /home/ksk/backups/telcation）
@@ -309,6 +311,10 @@ if [ "$MODE" = "--promote" ]; then
 fi
 
 # --check：確かめたら待機に戻す
+if [ -n "${KEEP_MANIFEST:-}" ] && [ -z "$DRY" ] && [ -s "$MAN" ]; then
+  install -m 600 -o root -g root "$MAN" /var/tmp/standby_manifest.check.jsonl
+  log "目録を /var/tmp/standby_manifest.check.jsonl に残した（ハッシュ $(sha256sum /var/tmp/standby_manifest.check.jsonl | cut -c1-64)）"
+fi
 log "確認が終わったので、待機に戻す"
 cleanup
 log "完了（$(( $(date +%s) - T0 )) 秒）"
