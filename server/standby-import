@@ -11,7 +11,7 @@
 # 束は Dell の standby-export が作ったもの。戻すのは5つのフォルダーの中だけ（作られた・変わったものを書き、消えたものを消す）。
 # 戻す前に、HP の該当するファイルが昇格したときと同じであることを確かめる（違えば何も変えずに止まる）。
 # 戻した後に、該当するファイルが Dell の最後の状態と同じ（中身・持ち主・権限）であることを確かめる。
-# 起動するのは、HP で自動起動（enabled）になっているものだけ。nginx が止まっていれば起動する。
+# 起動するのは、HP で自動起動（enabled）になっているもの（tomcat10・自作の7つ・受講者のアプリ）だけ。nginx が止まっていれば起動する。
 set -uo pipefail
 
 LOG=/var/log/standby_import.log
@@ -38,7 +38,8 @@ stop_apps() {
 
 start_and_check() {
   log "===== 自動起動になっているものを起動する ====="
-  START=$(systemctl list-unit-files 'flask_*' 'streamlit_*' 'spring_*' $(for f in $FIXED; do echo "$f.service"; done) --state=enabled --no-legend | awk '{print $1}')
+  START=$(systemctl list-unit-files tomcat10.service 'flask_*' 'streamlit_*' 'spring_*' $(for f in $FIXED; do echo "$f.service"; done) --state=enabled --no-legend | awk '{print $1}')
+  [ -n "$START" ] || log "注意: 自動起動（enabled）のものが1件もない（新しい HP なら 04 の A4 の enable を忘れていないか）"
   NG=""
   for u in $START; do systemctl start "$u" || NG="$NG $u"; done
   log "起動した: $(echo $START | wc -w) 件${NG:+（失敗:$NG）}"

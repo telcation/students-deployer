@@ -29,7 +29,17 @@ DIRS="/srv/students /srv/flask /var/www /home/appuser/students_deployer /home/ap
 FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
 mkdir -p "$LOGDIR"
 log() { printf '%s [export%s] %s\n' "$(date '+%F %T')" "${MODE:+ ${MODE#--}}" "$*" | tee -a "$LOG"; }
-die() { log "NG: $*"; exit 1; }
+die() {
+  log "NG: $*"
+  if [ "$MODE" = "--snapshot" ]; then  # 代理運用中の写しの失敗は LINE に知らせる（成功は送らない。成功した時刻は last_ok）
+    ( . "${LINE_ENV:-/home/ksk/.config/monitor/line.env}" && . /usr/local/lib/notify/notify.sh \
+      && notify_send "【代理運用の写し 失敗】Dell $(date '+%m/%d %H:%M')
+$*
+（記録は $LOG。04「Dell で本番を代わりに動かす」の 5）" ) >/dev/null 2>&1 \
+      && log "失敗を LINE に知らせた" || log "失敗を LINE に知らせられなかった"
+  fi
+  exit 1
+}
 sbm() { "$SBM" "$@" 2>&1 | while IFS= read -r l; do log "  $l"; done; return "${PIPESTATUS[0]}"; }
 
 [ -s "$MAN" ] || die "目録 $MAN がない（standby-promote --promote で本番にした機械ではない？）"
@@ -53,7 +63,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 if [ "$MODE" = "--snapshot" ]; then
   PD=/var/tmp/standby-proxy
-  [ "$(cat /var/tmp/standby_mode 2>/dev/null)" = promote ] || [ -n "${FORCE:-}" ] || die "本番を務めていない（/var/tmp/standby_mode が promote でない）"
+  [ "$(cat /var/tmp/standby_mode 2>/dev/null)" = promote ] || [ -n "${FORCE:-}" ] || { log "NG: 本番を務めていない（/var/tmp/standby_mode が promote でない）"; exit 1; }
   log "===== 代理運用中の写し（止めない。H2 は外す） ====="
   sbm snapshot "$MAN" "$WORK/b"; rc=$?
   [ "$rc" = 0 ] || die "写しを作れなかった（終了コード $rc）"
@@ -73,6 +83,7 @@ if [ "$MODE" = "--snapshot" ]; then
       | while IFS= read -r l; do log "  restic: $l"; done
     [ "${PIPESTATUS[0]}" = 0 ] || die "Google Drive に送れなかった（束は $OUT に残っている）"
     log "Google Drive に送った（タグ standby-proxy、proxy:$TS）"
+    date '+%F %T' > "$PD/last_ok"
     exec 8<&- 9<&-
   fi
   ls -1t "$PD"/standby-proxy-*.tar 2>/dev/null | tail -n +4 | while IFS= read -r f; do rm -f -- "$f"; log "古い束を消した: $f"; done
