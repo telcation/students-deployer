@@ -1,0 +1,4 @@
+# /etc/cron.d/standby-proxy（Dell。root 644）
+# Dell が本番を代わりに務めている間（standby-promote --promote が /var/tmp/standby_mode に promote と書いたとき）だけ、
+# 3時間ごとに代理運用中の写しを作って Google Drive に送る。ふだん（待機中・--check）は何もしない。
+15 */3 * * * root [ "$(cat /var/tmp/standby_mode 2>/dev/null)" = promote ] && /usr/local/sbin/standby-export --snapshot >/dev/null 2>&1

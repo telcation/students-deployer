@@ -12,6 +12,10 @@
 #   standby-manifest verify MAN [PATHS]        いまが目録 MAN と同じか（PATHS を付けると、その NUL 区切りの一覧だけ。
 #                                              一覧にあって目録にないパスは「ないこと」を確かめる）。中身が違えば 1、
 #                                              持ち主・権限だけ違えば警告を出して 0（--strict で 1）
+#   standby-manifest snapshot BASE OUTDIR      止めずに、BASE からの変化を束の形で OUTDIR に作る（代理運用中の写し）。
+#                                              SQLite は .backup で整合させて写す。H2（*.mv.db）は外す（止めないと整合しないため。
+#                                              2026-12-15 決定）。見張る場所の変化と戻せない変化は警告だけ出して外す。
+#                                              tar に入れた中身からハッシュを作るので、書かれている途中のファイルでも照合がずれない
 #   standby-manifest check-bundle DIR          export の束（DIR に展開したもの）が安全か（場所・種類・一覧の一致）
 #   standby-manifest delete DELETED            deleted.jsonl のとおり消す（ファイル・リンクを先に、フォルダーは深い順に rmdir）
 #   standby-manifest undo-prepare AFFECTED DIR 上書き・削除の前の控え（DIR/undo.tar と、新しく作られる予定のパスの一覧）
@@ -240,6 +244,94 @@ def cmd_diff(base_path, outdir):
         sys.exit(4)
 
 
+SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def is_sqlite(path):
+    if not path.endswith((".db", ".sqlite", ".sqlite3")) or path.endswith(".mv.db"):
+        return False
+    try:
+        with open(real(path), "rb") as f:
+            return f.read(16) == SQLITE_HEADER
+    except OSError:
+        return False
+
+
+def cmd_snapshot(base_path, outdir):
+    import shutil, sqlite3, tempfile
+    base = read_man(base_path)
+    cur = scan()
+    os.makedirs(outdir, mode=0o700, exist_ok=True)
+    tmpd = tempfile.mkdtemp(dir=outdir, prefix=".copy-")
+    changed, deleted, warn = [], [], []
+    for p in sorted(set(base) | set(cur)):
+        a, b = base.get(p), cur.get(p)
+        if a is not None and b is not None and same_content(a, b) and same_meta(a, b):
+            continue
+        if in_roots(p, WATCH):
+            warn.append("見張る場所（写さない）: " + describe(p, a, b)); continue
+        if not in_roots(p, DATA):
+            warn.append("対象の外（写さない） " + p); continue
+        if p.endswith(".mv.db"):
+            warn.append("H2 は外した: " + p); continue
+        if b is None:
+            deleted.append(p); continue
+        if b["t"] not in ("f", "d") or (a is not None and a["t"] != b["t"]):
+            warn.append("戻せない変化（写さない）: " + describe(p, a, b)); continue
+        changed.append(p)
+    # WAL の SQLite は、書いた内容がまず -wal に入り本体は変わらない。-wal が空でない DB は必ず写す（.backup は -wal も含めて写す）
+    forced = 0
+    for p, e in cur.items():
+        if e["t"] == "f" and in_roots(p, DATA) and p not in changed and is_sqlite(p):
+            w = real(p) + "-wal"
+            if os.path.isfile(w) and os.path.getsize(w) > 0:
+                changed.append(p); forced += 1
+    changed.sort()
+    after = dict(cur)
+    ndb = 0
+    with tarfile.open(os.path.join(outdir, "changed.tar"), "w", format=tarfile.PAX_FORMAT) as t:
+        for p in changed:
+            st = os.lstat(real(p))
+            ti = tarfile.TarInfo(p.lstrip("/"))
+            ti.mode = stat.S_IMODE(st.st_mode); ti.uid = st.st_uid; ti.gid = st.st_gid
+            ti.mtime = int(st.st_mtime); ti.uname = ""; ti.gname = ""
+            if stat.S_ISDIR(st.st_mode):
+                ti.type = tarfile.DIRTYPE
+                t.addfile(ti)
+                continue
+            tmp = os.path.join(tmpd, "f")
+            if is_sqlite(p):
+                src = sqlite3.connect("file:%s?mode=ro" % real(p), uri=True, timeout=10)
+                dst = sqlite3.connect(tmp)
+                src.backup(dst)
+                ok = dst.execute("PRAGMA integrity_check").fetchall()
+                dst.close(); src.close()
+                if ok != [("ok",)]:
+                    die("SQLite の写しの検査に失敗: " + p)
+                ndb += 1
+            else:
+                shutil.copyfile(real(p), tmp)
+            h = sha(tmp); size = os.path.getsize(tmp)
+            ti.size = size
+            with open(tmp, "rb") as f:
+                t.addfile(ti, f)
+            os.unlink(tmp)
+            e = dict(after[p]); e["h"] = h; e["s"] = size; after[p] = e
+    os.rmdir(tmpd)
+    write_man(os.path.join(outdir, "after.jsonl"), after)
+    dl = sorted(deleted, key=lambda p: (base[p]["t"] == "d", -p.count("/"), p))
+    with open(os.path.join(outdir, "deleted.jsonl"), "w", encoding="utf-8") as f:
+        for p in dl:
+            d = dict(base[p]); d["p"] = p; f.write(json.dumps(d, ensure_ascii=True) + "\n")
+    write_nul(os.path.join(outdir, "changed.lst"), changed)
+    write_nul(os.path.join(outdir, "affected.lst"), sorted(changed + deleted))
+    newc = sum(1 for p in changed if p not in base)
+    print("写し：作られた %d 件、変わった %d 件（うち SQLite %d、うち -wal に書きかけがあったもの %d）、消えた %d 件、警告 %d 件" % (
+        newc, len(changed) - newc, ndb, forced, len(deleted), len(warn)))
+    for l in warn[:20]:
+        print("  " + l)
+
+
 def cmd_verify(man_path, paths_path=None, strict=False):
     man = read_man(man_path)
     if paths_path:
@@ -370,6 +462,8 @@ def main(a):
             strict = "--strict" in a
             rest = [x for x in a[1:] if x != "--strict"]
             return cmd_verify(rest[0], rest[1] if len(rest) > 1 else None, strict)
+        if a[:1] == ["snapshot"] and len(a) == 3:
+            return cmd_snapshot(a[1], a[2])
         if a[:1] == ["check-bundle"] and len(a) == 2:
             return cmd_check_bundle(a[1])
         if a[:1] == ["delete"] and len(a) == 2:

@@ -41,6 +41,7 @@ CFG=/root/restore-config
 KEYMNT=/mnt/keyusb
 MARK=/var/tmp/standby_promoted_at
 MAN=/var/tmp/standby_manifest.jsonl
+MODEFILE=/var/tmp/standby_mode     # promote か check（/etc/cron.d/standby-proxy が promote のときだけ写しを作る）
 SWAPMARK=/var/tmp/standby_swapoff
 SBM="${SBM:-/usr/local/sbin/standby-manifest}"
 HP_TOMCAT_ID=984
@@ -93,7 +94,7 @@ cleanup() {
   runq rm -rf /srv/students /srv/flask
   if [ -d /var/www.ubuntu-default ]; then run rm -rf /var/www; run mv /var/www.ubuntu-default /var/www; fi
   if [ -d /var/lib/tomcat10.ubuntu-default ]; then run rm -rf /var/lib/tomcat10; run mv /var/lib/tomcat10.ubuntu-default /var/lib/tomcat10; fi
-  runq rm -rf /etc/students-deployer /etc/letsencrypt "$WORK" "$CFG" "$MARK" "$MAN"
+  runq rm -rf /etc/students-deployer /etc/letsencrypt "$WORK" "$CFG" "$MARK" "$MAN" "$MODEFILE" /var/tmp/standby-proxy
   [ -n "$DRY" ] || swap_back
   if [ -d /home/appuser ]; then
     if [ -n "$DRY" ]; then log "+ /home/appuser の中を、.bashrc・.profile・.bash_logout 以外すべて消す"
@@ -251,6 +252,7 @@ else
   "$SBM" build "$MAN" 2>&1 | while IFS= read -r l; do log "  $l"; done
   [ "${PIPESTATUS[0]}" = 0 ] && [ -s "$MAN" ] || die "目録を作れなかった"
   touch "$MARK"   # 昇格した時刻の記録（目録の前の版の切り戻しが使っていた目印。いまは記録だけ）
+  echo "${MODE#--}" > "$MODEFILE"
 fi
 
 # ---------------------------------------------------------------- 起動

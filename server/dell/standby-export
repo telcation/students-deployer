@@ -5,6 +5,9 @@
 #   sudo standby-export --manifest   止めずに、昇格したときの目録を写す（HP で standby-import --verify-base に使う）
 #   sudo standby-export --list       止めずに、HP に戻すものを数えるだけ（見張る場所が変わっていないかも見る）
 #   sudo standby-export              本番のサービスを止めて、戻す束（tar）を作る
+#   sudo standby-export --snapshot   止めずに、代理運用中の写しの束を作り、Google Drive（restic、タグ standby-proxy）に送る。
+#                                    /etc/cron.d/standby-proxy が3時間ごとに動かす（--promote のときだけ）。切り戻しの直前にも手で1回。
+#                                    H2 は外す。束は standby-import でそのまま戻せる（Dell が壊れたとき、同じ世代から戻した HP に）
 #
 # standby-promote が起動の直前に作った目録（/var/tmp/standby_manifest.jsonl）といまを比べ、5つのフォルダーの中で
 # 作られた・変わった（SHA256 で比べる。mtime を保った書き換えも拾う）・消えた（改名の元も）ものを割り出す。
@@ -14,7 +17,7 @@
 set -uo pipefail
 
 MODE="${1:-}"
-case "$MODE" in ""|--list|--manifest) ;; *) sed -n '2,15p' "$0"; exit 2 ;; esac
+case "$MODE" in ""|--list|--manifest|--snapshot) ;; *) sed -n '2,19p' "$0"; exit 2 ;; esac
 [ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
 cd /
 
@@ -47,6 +50,34 @@ fi
 
 WORK=$(mktemp -d /var/tmp/standby-export-work.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
+
+if [ "$MODE" = "--snapshot" ]; then
+  PD=/var/tmp/standby-proxy
+  [ "$(cat /var/tmp/standby_mode 2>/dev/null)" = promote ] || [ -n "${FORCE:-}" ] || die "本番を務めていない（/var/tmp/standby_mode が promote でない）"
+  log "===== 代理運用中の写し（止めない。H2 は外す） ====="
+  sbm snapshot "$MAN" "$WORK/b"; rc=$?
+  [ "$rc" = 0 ] || die "写しを作れなかった（終了コード $rc）"
+  cp "$MAN" "$WORK/b/base.jsonl"
+  sbm check-bundle "$WORK/b" || die "束の検査に失敗"
+  mkdir -p -m 700 "$PD"
+  TS=$(date +%Y%m%d_%H%M%S)
+  OUT="$PD/standby-proxy-$TS.tar"
+  tar -cf "$OUT" -C "$WORK/b" base.jsonl after.jsonl changed.tar deleted.jsonl affected.lst changed.lst || die "束を作れなかった"
+  chown "$OWNER" "$PD" "$OUT"; chmod 600 "$OUT"
+  log "束: $OUT（$(du -h "$OUT" | cut -f1)、ハッシュ $(sha256sum "$OUT" | cut -c1-64)）"
+  if [ -n "${NO_RESTIC:-}" ]; then log "（NO_RESTIC なので Google Drive には送らない）"
+  else
+    exec 8< /home/ksk/logs/backup_transaction.lock; flock -w 900 8 || die "ロック1 待ち時間超過（Google Drive に送れなかった。束は $OUT に残っている）"
+    exec 9< /home/ksk/logs/backup_to_ssd.lock; flock -w 900 9 || die "ロック2 待ち時間超過（束は $OUT に残っている）"
+    sudo -H -u ksk bash -c 'set -euo pipefail; . /home/ksk/.config/restic/env; export RESTIC_REPOSITORY RESTIC_PASSWORD_FILE; restic backup -q --tag standby-proxy --tag "proxy:$2" "$1"' _ "$OUT" "$TS" 2>&1 \
+      | while IFS= read -r l; do log "  restic: $l"; done
+    [ "${PIPESTATUS[0]}" = 0 ] || die "Google Drive に送れなかった（束は $OUT に残っている）"
+    log "Google Drive に送った（タグ standby-proxy、proxy:$TS）"
+    exec 8<&- 9<&-
+  fi
+  ls -1t "$PD"/standby-proxy-*.tar 2>/dev/null | tail -n +4 | while IFS= read -r f; do rm -f -- "$f"; log "古い束を消した: $f"; done
+  exit 0
+fi
 
 if [ "$MODE" = "--list" ]; then
   log "===== いまと昇格したときの目録を比べる（止めていない。動いている間の数なので、止めた後とは少し違う） ====="
