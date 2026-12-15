@@ -1,3 +1,5 @@
 server/* text eol=lf
 server/dell/* text eol=lf
 server/vps/* text eol=lf
+server/hp-backup/** text eol=lf
+server/hp-backup/backup-config/hp-backup.pub -text

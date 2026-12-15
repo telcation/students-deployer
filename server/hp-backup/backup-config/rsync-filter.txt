@@ -1,0 +1,38 @@
+# Python library exceptions
++ **/site-packages/certifi/cacert.pem
++ **/site-packages/pip/_vendor/certifi/cacert.pem
++ **/site-packages/grpc/_cython/_credentials/roots.pem
++ **/site-packages/tornado/test/test.key
+
+# Known library databases
++ **/site-packages/pyogrio/proj_data/proj.db
++ **/site-packages/pyproj/proj_dir/share/proj.db
++ **/site-packages/pyproj/proj_dir/share/proj/proj.db
++ **/site-packages/pykakasi/data/*.db
+
+# SQLite and H2
+- *.db
+- *.sqlite
+- *.sqlite3
+- *-wal
+- *-shm
+- *-journal
+- *.newFile
+- *.tempFile
+
+# Secrets
+- .env
+- .env.*
+- *.pem
+- *.key
+- *.p12
+- *.pfx
+- *.jks
+- *.keystore
+- credentials*.json
+- client_secret*.json
+- token.json
+- secrets.toml
+- application*.properties
+- application*.yml
+- application*.yaml
