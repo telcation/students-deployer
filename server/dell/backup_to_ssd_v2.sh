@@ -192,7 +192,8 @@ do
 
     case "$DIR" in
         srv_students|students_deployer|www|srv_flask|apps)
-            OPTIONS+=(--filter="merge $FILTER")
+            # --delete: 一次で消えたものを二次からも消す（2026-12-15 から）。--max-delete は歯止め
+            OPTIONS+=(--filter="merge $FILTER" --delete --max-delete=200)
             ;;
     esac
 

@@ -368,8 +368,11 @@ do
 
     log "$STAGE"
 
+    # --delete: HP で消したファイルを Dell の一次からも消す（2026-12-15 から。それまでは残り続けていた）
+    # --max-delete: 1回に200件を超えて消すことになったら止める（HP のフォルダーが誤って空になったときの歯止め）
     rsync -aH \
         --no-owner --no-group \
+        --delete --max-delete=200 \
         --timeout=300 \
         --stats \
         --filter="merge $FILTER" \

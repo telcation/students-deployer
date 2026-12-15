@@ -79,6 +79,10 @@ case "${A[0]}" in
             ARG="${A[I]}"
             if [[ "$ARG" =~ ^(--timeout=[0-9]+|--stats)$ ]]; then
                 :
+            elif [[ "$ARG" =~ ^--delete(-before|-during|-after|-delay)?$ ]]; then
+                :   # HP で消したファイルを一次から消す（2026-12-15。除外したものまで消す --delete-excluded は許さない）
+            elif [[ "$ARG" =~ ^--max-delete=[0-9]+$ ]]; then
+                :   # 1回に消す数の上限（HP のフォルダーが誤って空になったときの歯止め）
             elif [[ "$ARG" =~ ^--chmod=[DF0-7,]+$ ]]; then
                 :
             elif [[ "$ARG" =~ ^-[A-Za-z.]+$ ]]; then
