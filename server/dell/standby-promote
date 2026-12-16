@@ -6,6 +6,8 @@
 #   sudo standby-promote --promote   本当に切り替える（LINE は本物、ufw の 80・443 を外に開ける。動かしたまま）
 #   sudo standby-promote --cleanup   待機に戻す（止めて、本番のデータと秘密を消し、ufw を閉じる）
 #   DRY=1 を付けると、書き換えをせず、行う予定のコマンドだけを表示する（読むだけの確認は行う）
+#   LINE_DUMMY=1 を --promote に付けると、LINE を --check と同じダミーにする（ルーターを変えずに LAN の中だけで
+#     本番の形を試すとき。目録を作る前にダミーにするので、切り戻しで見張る場所の変化にはならない）
 #   KEEP_MANIFEST=1 を --check に付けると、待機に戻す前に目録を /var/tmp/standby_manifest.check.jsonl（root 600）に残す
 #     （HP で standby-import --verify-base と同じ比べ方をして、戻し方の違いを確かめるため。使い終わったら消す）
 #
@@ -243,9 +245,10 @@ log "受講者のアプリのユニット: $(ls "$CFG/etc/systemd/system" 2>/dev
 
 # ---------------------------------------------------------------- LINE
 SE=/etc/students-deployer/secrets.env
-if [ "$MODE" = "--check" ]; then
-  step "LINE をダミーにする（確認だけなので、講師通知を二重に送らない）"
-  run sed -i -E 's/^(LINE_CHANNEL_ACCESS_TOKEN|LINE_NOTIFY_TO)=.*/\1=DUMMY-standby-check/' "$SE"
+if [ "$MODE" = "--check" ] || [ -n "${LINE_DUMMY:-}" ]; then
+  step "LINE をダミーにする（確認・試験なので、講師通知を二重に送らない）"
+  # 12/13 から本番のアプリの通知は NotificationAPI 経由なので、API のキーもダミーにする（2026-12-16 に追加）
+  run sed -i -E 's/^(LINE_CHANNEL_ACCESS_TOKEN|LINE_NOTIFY_TO|NOTIFICATION_API_KEY)=.*/\1=DUMMY-standby-check/' "$SE"
 fi
 
 # ---------------------------------------------------------------- 目録
