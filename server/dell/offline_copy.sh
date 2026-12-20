@@ -1,8 +1,8 @@
 #!/bin/bash
 # offline_copy.sh
-# Dell（backup-server-new）で ksk が手で実行する。月に1回ほど。
+# バックアップサーバー（backup-server-new）で ksk が手で実行する。月に1回ほど。
 # M.2 の外付け SSD（ラベル OFFLINE-BK）に、今の世代（一次データ・世代状態・設定スナップショット）を写し、
-# 新しい KEEP 世代（既定 8）を残す。終わったらマウントを外すので、SSD を外して Dell とは別の場所に保管する。
+# 新しい KEEP 世代（既定 8）を残す。終わったらマウントを外すので、SSD を外してバックアップサーバーとは別の場所に保管する。
 # 配置: /home/ksk/scripts/offline_copy.sh（700 ksk:ksk）
 # 使い方: /home/ksk/scripts/offline_copy.sh
 set -euo pipefail

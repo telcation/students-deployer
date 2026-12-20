@@ -16,9 +16,9 @@ fi
 . /home/ksk/.config/monitor/line.env || exit 1
 . /usr/local/lib/notify/notify.sh || exit 1
 MSG="${PREFIX}【オフラインのコピー】今日の昼は毎月のオフラインのコピーの日です。
-1. OFFLINE-BK を Dell の USB 2.0 のポートにつなぐ
-2. Dell（ssh backup）で /home/ksk/scripts/offline_copy.sh を実行（途中で sudo のパスワード。バックアップや restic の最中なら終わるまで待つ）
-3. 「===== 完了」と「SSD を取り外して大丈夫です。」が出たら、SSD を外して Dell とは別の場所に保管
+1. OFFLINE-BK をバックアップサーバー（Mac mini）の本体の空いている USB のポートにつなぐ（ハブにはつながない）
+2. バックアップサーバー（ssh backup）で /home/ksk/scripts/offline_copy.sh を実行（途中で sudo のパスワード。バックアップや restic の最中なら終わるまで待つ）
+3. 「===== 完了」と「SSD を取り外して大丈夫です。」が出たら、SSD を外してバックアップサーバーとは別の場所に保管
 NG のときは /home/ksk/logs/offline_copy.log を確認（手順書02）"
 if notify_send "$MSG"; then
     printf '%s %s送信 済み（%s、API %s）\n' "$(date '+%F %T')" "$PREFIX" "$NOTIFY_PATH" "${NOTIFY_API_CODE:-なし}" >> "$LOG"
