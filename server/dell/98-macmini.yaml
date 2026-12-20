@@ -1,0 +1,7 @@
+network:
+  version: 2
+  ethernets:
+    enp1s0f0:
+      dhcp4: true
+      dhcp6: false
+      accept-ra: true

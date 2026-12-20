@@ -1,6 +1,6 @@
 #!/bin/bash
-# backup_freshness_check.sh（Dell で実行）
-# 毎朝、今日の 02:00 のバックアップが最後まで終わったか（Dell の両SSD と Google Drive）を確かめ、
+# backup_freshness_check.sh（バックアップサーバーで実行）
+# 毎朝、今日の 02:00 のバックアップが最後まで終わったか（バックアップサーバーの両SSD と Google Drive）を確かめ、
 # 終わっていなければ LINE（講師通知）へ1日1通だけ送る。正常なら何も送らない。
 # 送り方: NotificationAPI 経由。API に届かないときだけ LINE に直接送る（/usr/local/lib/notify/notify.sh）。
 # cron: 15 6,7 * * *（07:15 は、06:15 にまだ処理中だったときと、通知に失敗したときのやり直し）
@@ -41,7 +41,7 @@ if ! { flock -n "$LOCKS/backup_transaction.lock" true && flock -n "$LOCKS/backup
   NG+=("バックアップか Google Drive への保存が、まだ終わっていない（ロックが取れない）")
 fi
 
-# 1・2. Dell の世代（今日の 02:00 の分か、両SSD への複製が終わったか）
+# 1・2. バックアップサーバーの世代（今日の 02:00 の分か、両SSD への複製が終わったか）
 for f in incoming replicating; do
   if [ -e "$S/$f" ] || [ -L "$S/$f" ]; then
     NG+=("途中の印 $f が残っている（$(cat "$S/$f" 2>/dev/null)）")
@@ -89,7 +89,7 @@ else
   LIST=$(printf -- '・%s\n' "${NG[@]}")
   J=$(printf '%s / ' "${NG[@]}"); echo "$STAMP NG: ${J% / }"
   P=""; [ "$MODE" = "--test" ] && P="【試験】"
-  MSG="${P}【バックアップ未完了】今朝のバックアップが最後まで終わっていません（Dell で $(date -d "$NOW" +%H:%M) に確認）。
+  MSG="${P}【バックアップ未完了】今朝のバックアップが最後まで終わっていません（バックアップサーバーで $(date -d "$NOW" +%H:%M) に確認）。
 ${LIST}
 最新の世代: ${GEN:-不明}
 手順書03 の「状態と原因の確認」から調べてください。"

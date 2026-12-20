@@ -1,0 +1,10 @@
+[Unit]
+Description=Mac mini: power on after AC loss (setpci LPC 0xa4)
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c 'grep -qx "Macmini6,1" /sys/class/dmi/id/product_name && [ "$(cat /sys/bus/pci/devices/0000:00:1f.0/vendor):$(cat /sys/bus/pci/devices/0000:00:1f.0/device)" = "0x8086:0x1e57" ]'
+ExecStart=/usr/bin/setpci -s 00:1f.0 0xa4.b=0
+
+[Install]
+WantedBy=multi-user.target

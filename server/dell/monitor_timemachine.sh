@@ -2,7 +2,7 @@
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # =============================================================
 # Time Machine 用 HDD のマウント監視
-# 設置場所: Dell（backup-server-new）/home/ksk/scripts/monitor_timemachine.sh（700）
+# 設置場所: Mac mini（backup-server-new）/home/ksk/scripts/monitor_timemachine.sh（700）
 # 実行: ksk の cron から5分おき
 # 判定: 次のどれかに当てはまれば NG。2回連続（10分）で NG なら LINE（講師通知）へ通知。
 #       1) /mnt/timemachine に期待した UUID の HDD がマウントされていない
@@ -69,7 +69,7 @@ if check_mount; then
     rm -f "${FAIL_FILE}"
     if [ "${PREV_STATUS}" = "DOWN" ]; then
         if send_line "
-[復旧通知] Dell 監視より
+[復旧通知] バックアップサーバー 監視より
 対象: ${TARGET_NAME}
 ステータス: ✅ 正常（マウント・UUID・読み取り）
 復旧時刻: ${CURRENT_TIME}"; then
@@ -103,7 +103,7 @@ if [ "${PREV_STATUS}" = "DOWN" ]; then
 fi
 
 if send_line "
-[障害通知] Dell 監視より
+[障害通知] バックアップサーバー 監視より
 対象: ${TARGET_NAME}
 ステータス: ❌ ${REASON}（${FAILS}回連続）
 確認時刻: ${CURRENT_TIME}

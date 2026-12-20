@@ -93,7 +93,7 @@ if [ "${PREV_STATUS}" = "DOWN" ]; then
 fi
 
 # UP または DOWN_SILENT から障害を通知する（失敗したら次回に再送）
-MSG="[障害検知] telcation.com 監視より
+MSG="[障害通知] telcation.com 監視より
 対象サーバー: ${TARGET_NAME}
 ステータス: ❌ DOWN（${FAILS}回連続で応答なし）
 HTTPコード: ${HTTP_STATUS:-タイムアウト}

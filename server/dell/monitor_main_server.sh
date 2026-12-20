@@ -1,5 +1,5 @@
 #!/bin/bash
-# monitor_main_server.sh（Dell で実行）
+# monitor_main_server.sh（バックアップサーバーで実行）
 # LAN から telcation.f5.si（HP、192.168.3.200）の死活を確かめ、LINE（講師通知）へ送る。
 # 送り方: NotificationAPI 経由。API に届かないときだけ LINE に直接送る（/usr/local/lib/notify/notify.sh）。
 # cron: */5 * * * *（ログは自分で /var/log/monitor_main_server.log に書く）
@@ -55,8 +55,11 @@ fi
 if [ "$HTTP_CODE" = "200" ]; then
     rm -f "$FAIL_FILE"
     if [ "$PREV_STATUS" = "DOWN" ]; then
-        MSG="【復旧】telcation.f5.si（HP）が復旧しました。
-Dell で代わりに動かしていた場合は、手順書04の「Dell で本番を代わりに動かす」の切り戻しで戻してください（ルーターの転送だけを戻すと、Dell での書き込みが HP に戻りません）。"
+        MSG="[復旧通知] バックアップサーバー 監視より
+対象サーバー: telcation.f5.si（HP）
+ステータス: ✅ UP（HTTP: ${HTTP_CODE}）
+復旧時刻: $(date '+%Y-%m-%d %H:%M:%S')
+※バックアップサーバーで代わりに動かしていた場合は、手順書04の「バックアップサーバーで本番を代わりに動かす」の切り戻しで戻してください（ルーターの転送だけを戻すと、バックアップサーバーでの書き込みが HP に戻りません）。"
         if send_line "$MSG"; then
             echo "UP" > "$STATUS_FILE"
             log "[RECOVER] ${TARGET_NAME} HTTP=${HTTP_CODE} 通知済み（${NOTIFY_PATH}）"
@@ -88,8 +91,11 @@ if [ "$PREV_STATUS" = "DOWN" ]; then
 fi
 
 # UP または DOWN_SILENT から障害を通知する（失敗したら次回に再送）
-MSG="【警告】telcation.f5.si（HP）がダウンしました（HTTP: ${HTTP_CODE}、${FAILS}回連続）
-原因を確かめ、Dell で代わりに動かすときは、手順書04の「Dell で本番を代わりに動かす」に従ってください（ルーターの転送だけを変えると、データを入れ直していない Dell が本番になります）。"
+MSG="[障害通知] バックアップサーバー 監視より
+対象サーバー: telcation.f5.si（HP）
+ステータス: ❌ DOWN（HTTP: ${HTTP_CODE}、${FAILS}回連続）
+確認時刻: $(date '+%Y-%m-%d %H:%M:%S')
+※原因を確かめ、バックアップサーバーで代わりに動かすときは、手順書04の「バックアップサーバーで本番を代わりに動かす」に従ってください（ルーターの転送だけを変えると、データを入れ直していないバックアップサーバーが本番になります）。"
 if send_line "$MSG"; then
     echo "DOWN" > "$STATUS_FILE"
     log "[DOWN] ${TARGET_NAME} HTTP=${HTTP_CODE} 失敗${FAILS}回目 通知済み（${NOTIFY_PATH}）"
