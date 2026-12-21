@@ -1,0 +1,3 @@
+# /etc/sudoers.d/christmas（root:root 440）
+# christmas-deploy（appuser）が ChristmasCodeTree を再起動・確認するためだけのもの。
+appuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart christmas-code-tree, /usr/bin/systemctl is-active christmas-code-tree

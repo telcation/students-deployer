@@ -4,6 +4,7 @@
 # HP の /home/appuser/.ssh/authorized_keys で、鍵の先頭に次のどちらかを付けて使う:
 #   command="/usr/local/sbin/ssh-deploy-gate",restrict        … students-deployer（github-actions-deploy）
 #   command="/usr/local/sbin/ssh-deploy-gate tools",restrict  … tools（github-actions-nisshi）
+#   command="/usr/local/sbin/ssh-deploy-gate christmas",restrict  … ChristmasCodeTree（github-actions-christmas）
 # 許可するのは、鍵ごとに次の2つだけ:
 #   1) rsync の受信（決めたフォルダの中への書き込みのみ）
 #   2) "deploy"（root 所有の反映スクリプトを実行）
@@ -21,6 +22,10 @@ case "$profile" in
   tools)
     STAGE=/home/appuser/apps/tools
     DEPLOY=(/usr/local/sbin/tools-deploy)
+    ;;
+  christmas)
+    STAGE=/home/appuser/apps/christmas-code-tree
+    DEPLOY=(/usr/local/sbin/christmas-deploy)
     ;;
   *)
     logger -t ssh-deploy-gate "拒否: 不明な profile ${profile:0:50}"

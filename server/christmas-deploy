@@ -1,0 +1,33 @@
+#!/bin/bash
+# christmas-deploy
+# ChristmasCodeTree（/home/appuser/apps/christmas-code-tree）の依存関係を更新して再起動する。
+# ssh-deploy-gate christmas から "deploy" として、appuser の権限で呼ばれる（root は使わない）。
+# 再起動は /etc/sudoers.d/christmas の
+#   appuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart christmas-code-tree, /usr/bin/systemctl is-active christmas-code-tree
+# で行う。
+# 学習記録（/home/appuser/apps/christmas-code-tree-data）はアプリのフォルダーの外にあり、ここでは触らない。
+# 設置先: /usr/local/sbin/christmas-deploy（root:root 755）
+set -euo pipefail
+
+APP_DIR=/home/appuser/apps/christmas-code-tree
+DATA_DIR=/home/appuser/apps/christmas-code-tree-data
+
+log() { logger -t christmas-deploy -- "$*"; echo "[christmas-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+
+[ "$(id -un)" = appuser ] || fail "appuser で実行してください"
+[ -d "$DATA_DIR" ] || fail "学習記録のフォルダーがありません: $DATA_DIR"
+cd "$APP_DIR"
+log "開始"
+
+[ -d venv ] || python3 -m venv venv
+venv/bin/pip install --quiet --upgrade pip
+venv/bin/pip install --quiet -r requirements.txt
+[ -x venv/bin/gunicorn ] || fail "venv に gunicorn がありません（requirements.txt）"
+log "依存関係を更新"
+
+sudo -n /usr/bin/systemctl restart christmas-code-tree
+sleep 2
+sudo -n /usr/bin/systemctl is-active christmas-code-tree
+curl -fsS http://127.0.0.1:5013/healthz >/dev/null || fail "ヘルスチェックに失敗しました"
+log "完了（起動確認OK）"
