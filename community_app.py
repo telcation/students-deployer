@@ -2,6 +2,7 @@ import os
 import sqlite3
 from flask import Flask, render_template, request, session, redirect, url_for, g
 import re
+import secrets
 import config
 import requests_db
 import ids_ports
@@ -12,7 +13,16 @@ DATABASE = str(config.REQUESTS_DB_PATH)
 LAN_BASE_URL = str(getattr(config, "LAN_BASE_URL", "")).rstrip("/")
 
 
+# 共用の番号（999999 など、9 で始まる番号）の記録を残す日数
+SHARED_LOG_KEEP_DAYS = 180
+
+
 # Student ID validation helpers
+def is_shared_id(student_id: str) -> bool:
+    """台帳に登録がなくても入れる、共用の番号かどうか（9 で始まる番号）。"""
+    return str(student_id or "").startswith("9")
+
+
 def student_id_exists(student_id: str) -> bool:
     return requests_db.student_exists(DATABASE, student_id)
 
@@ -21,7 +31,7 @@ def validate_student_id(student_id: str):
     if not re.fullmatch(r"\d{6}", student_id or ""):
         return False, "受講者番号は6桁の数字で入力してください。"
 
-    if not student_id.startswith("9"):
+    if not is_shared_id(student_id):
         if not student_id_exists(student_id):
             return False, "この受講者番号は登録されていません。"
 
@@ -142,7 +152,67 @@ def init_community_db():
         # 追加列（あってもOK）
         _add_column_if_missing(db, "comments", "updated_at", "DATETIME")
         _add_column_if_missing(db, "comments", "edited", "INTEGER DEFAULT 0")
+        # 共用の番号の記録（万が一のときの追跡用。画面には出さない）
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS community_access_log (
+                log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                logged_at TEXT NOT NULL,
+                event TEXT NOT NULL,
+                student_id TEXT NOT NULL,
+                visit_id TEXT NOT NULL,
+                ip TEXT,
+                user_agent TEXT,
+                comment_id INTEGER,
+                request_id INTEGER,
+                content TEXT
+            );
+        """)
         db.commit()
+
+
+# --- 共用の番号の記録 ---
+def client_ip() -> str:
+    """接続元の IP。nginx（同じ機械）から来たときだけ、nginx が付けた X-Real-IP を使う。"""
+    remote = request.remote_addr or ""
+    if remote in ("127.0.0.1", "::1"):
+        return (request.headers.get("X-Real-IP") or remote).strip()[:64]
+    return remote
+
+
+def log_shared_access(event: str, *, comment_id=None, request_id=None, content=None) -> None:
+    """共用の番号の操作を1行残す。commit は呼ぶ側で行う（コメントと記録を必ず一緒に残すため）。
+
+    visit_id はログインごとに変わる番号。同じ 999999 でも、どのログインの操作かを見分けられる。
+    """
+    student_id = session.get("student_id")
+    if not is_shared_id(student_id):
+        return
+    get_db().execute(
+        "INSERT INTO community_access_log "
+        "(logged_at, event, student_id, visit_id, ip, user_agent, comment_id, request_id, content) "
+        "VALUES (datetime('now', 'localtime'), ?, ?, ?, ?, ?, ?, ?, ?)",
+        (event, student_id, session["visit_id"], client_ip(),
+         (request.headers.get("User-Agent") or "")[:300], comment_id, request_id, content),
+    )
+
+
+def start_shared_visit(event: str) -> None:
+    """共用の番号の利用開始を記録し、保存日数を過ぎた記録を消す。"""
+    session["visit_id"] = secrets.token_hex(4)
+    log_shared_access(event)
+    db = get_db()
+    db.execute(
+        "DELETE FROM community_access_log WHERE logged_at < datetime('now', 'localtime', ?)",
+        (f"-{SHARED_LOG_KEEP_DAYS} days",),
+    )
+    db.commit()
+
+
+@app.before_request
+def ensure_shared_visit():
+    # この仕組みを入れる前からログインしたままの人も、次の操作のときに記録する
+    if is_shared_id(session.get("student_id")) and "visit_id" not in session:
+        start_shared_visit("continue")
 
 
 def get_comment_tree(request_id):
@@ -168,7 +238,10 @@ def login():
 
         ok, error = validate_student_id(student_id)
         if ok:
+            session.clear()
             session["student_id"] = student_id
+            if is_shared_id(student_id):
+                start_shared_visit("login")
             return redirect(url_for("index"))
 
     return render_template("login.html", error=error)
@@ -215,8 +288,10 @@ def app_detail(request_id):
     if request.method == 'POST':
         # 検索結果画面に戻るためのクエリを、投稿後もフォームの隠しフィールドから引き継ぐ
         q = request.form.get('q', '')
-        db.execute("INSERT INTO comments (request_id, author_id, parent_id, content) VALUES (?, ?, ?, ?)",
-                   (request_id, session['student_id'], request.form.get('parent_id'), request.form.get('content')))
+        cur = db.execute("INSERT INTO comments (request_id, author_id, parent_id, content) VALUES (?, ?, ?, ?)",
+                         (request_id, session['student_id'], request.form.get('parent_id'), request.form.get('content')))
+        log_shared_access("comment", comment_id=cur.lastrowid, request_id=request_id,
+                          content=request.form.get('content'))
         db.commit()
         return redirect(url_for('app_detail', request_id=request_id, q=q))
     # 検索結果画面から遷移してきた場合は ?q= に検索語が入っている
@@ -270,6 +345,7 @@ def edit_comment(comment_id):
             "UPDATE comments SET content = ?, updated_at = CURRENT_TIMESTAMP, edited = 1 WHERE comment_id = ?",
             (new_content, comment_id),
         )
+        log_shared_access("edit", comment_id=comment_id, request_id=int(c["request_id"]), content=new_content)
         db.commit()
         return redirect(url_for('app_detail', request_id=int(c["request_id"]), q=q))
 
@@ -312,6 +388,8 @@ def delete_comment(comment_id):
         # 返信が無いコメントは物理削除でOK
         db.execute("DELETE FROM comments WHERE comment_id = ?", (comment_id,))
 
+    # 消された本文も残す（消した後でも追えるように）
+    log_shared_access("delete", comment_id=comment_id, request_id=req_id, content=c["content"])
     db.commit()
     return redirect(url_for('app_detail', request_id=req_id, q=q))
 
