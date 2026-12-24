@@ -544,7 +544,13 @@
                 <strong>venv フォルダを除外する</strong><br />
                 <code>venv/</code>、<code>.venv/</code> フォルダはzipに含めない。<br />
                 エクスプローラーでプロジェクトのフォルダを開き、<code>venv/</code>、<code>.venv/</code> を除いたファイルとフォルダを選択し、
-                右クリック → 「7-Zip」→「（フォルダ名）.zip に圧縮」で作成する。
+                次のどちらかの方法で zip を作成する。<br />
+                <strong>方法1：Windows 11 の標準機能</strong><br />
+                右クリック → 「圧縮先...」→「ZIP ファイル」<br />
+                <strong>方法2：7-Zip</strong><br />
+                右クリック → 「7-Zip」→「（フォルダ名）.zip に圧縮」<br />
+                ※ 右クリックのメニューに「7-Zip」がない場合は、方法1を使うか、公式サイト（<a href="https://www.7-zip.org/" target="_blank" rel="noopener">https://www.7-zip.org/</a>）からインストールする。<br />
+                ※ Windows 10 の場合は、方法2を使う。
               </div>
             </div>
             <div class="step-item">
@@ -557,14 +563,12 @@
                   <span class="callout-icon">⚠</span>
                   <span>NG例：<code>myapp.zip</code> を開いたら <code>myapp/</code> フォルダが入っていて、その中に <code>app.py</code> がある → <strong>二重構造</strong>。要修正。</span>
                 </div>
-                <div class="callout danger" style="margin-top:8px">
-                  <span class="callout-icon">🚨</span>
+                <div class="callout warn" style="margin-top:8px">
+                  <span class="callout-icon">⚠</span>
                   <div>
-                    <strong>Windowsエクスプローラーでの圧縮は <code>templates/auth/</code> などのサブディレクトリがある場合に使用禁止。</strong><br />
-                    エクスプローラー製のzipはパス区切りが <code>\</code>（バックスラッシュ）になるため、Linuxサーバーでサブディレクトリが正しく展開されず
-                    <code>TemplateNotFound</code> エラーになります。<br />
-                    <strong>必ず <code>7-Zip</code> で圧縮してください</strong>（右クリック → 「7-Zip」→「（フォルダ名）.zip に圧縮」）。<br />
-                    <span style="color:var(--muted)">※ <code>templates/</code> 直下にHTMLファイルしかない（サブフォルダなし）場合は問題ありません。</span>
+                    <strong>「ZIPにWindowsのパス区切り（\）が含まれています」と表示された場合は、手順2の方法2（7-Zip）で作り直してください。</strong><br />
+                    zipの中のパス区切りが <code>\</code>（バックスラッシュ）だと、Linuxサーバーで <code>templates/auth/</code> などのサブディレクトリが正しく展開されず、
+                    <code>TemplateNotFound</code> エラーになります。
                   </div>
                 </div>
               </div>
@@ -897,18 +901,18 @@
             サーバーに負荷がかかります。再デプロイは講師から指示があった場合のみ実施してください。
           </div>
           <div class="ng-item">
-            <strong>NG⑩：Windowsのエクスプローラーでzipを作成している（サブディレクトリがある場合）</strong><br />
-            Windowsのエクスプローラーで作成したzipは、内部のパス区切りが <code>\</code>（バックスラッシュ）になります。
-            <code>templates/</code> の直下にファイルだけある構成なら問題ありませんが、
+            <strong>NG⑩：zipの中のパス区切りが <code>\</code>（バックスラッシュ）になっている</strong><br />
+            zipを作るツールによっては、内部のパス区切りが <code>\</code> になることがあります。
             <code>templates/auth/login.html</code> のようにサブディレクトリがある場合、
             Linuxサーバーで展開したときに <code>auth/</code> ディレクトリが作成されず
             <code>TemplateNotFound</code> エラーになります。<br />
-            <strong>対策：</strong>zip作成には <code>7-Zip</code>（右クリック → 「7-Zip」→「（フォルダ名）.zip に圧縮」） を使ってください。
+            <strong>対策：</strong>Windows 11 の標準機能（右クリック → 「圧縮先...」→「ZIP ファイル」）か、
+            <code>7-Zip</code>（右クリック → 「7-Zip」→「（フォルダ名）.zip に圧縮」）で作り直してください。
             <div class="log-block" style="margin-top:8px">
-<span class="log-err">❌ Windowsエクスプローラーで作成した場合（内部パスがバックスラッシュ）</span>
+<span class="log-err">❌ 内部パスがバックスラッシュの場合</span>
 <span class="log-err">   templates\auth\login.html  → Linux展開後: templates/ 直下に "auth\login.html" というファイルができる</span>
 <span class="log-err">   → jinja2.exceptions.TemplateNotFound: auth/login.html</span>
-<span class="log-ok">✅ 7-Zip で作成した場合（内部パスがスラッシュ）</span>
+<span class="log-ok">✅ 内部パスがスラッシュの場合</span>
 <span class="log-ok">   templates/auth/login.html  → Linux展開後: templates/auth/ ディレクトリが正しく作成される</span>
             </div>
           </div>
