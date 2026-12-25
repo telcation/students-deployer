@@ -991,6 +991,20 @@
             学生番号でログイン → アプリを選択 → 修正したZIP/jarをアップロード → 再デプロイ実行
           </p>
 
+          <div class="callout danger" id="redeploy-db" style="margin-top:14px">
+            <span class="callout-icon">🚨</span>
+            <span>
+              <strong>データベースのファイルを zip に入れないでください。サーバーのデータが消えます。</strong><br />
+              zip に <code>.db</code>・<code>.sqlite</code>・<code>.sqlite3</code> のファイルが入っていると、
+              サーバーのデータベースが、自分のPCのデータベースで上書きされます。
+              公開した後に登録されたデータ（ユーザー・投稿など）は消えてしまいます。<br />
+              <strong>入れなければ、サーバーのデータはそのまま残ります。</strong><br /><br />
+              <strong>zip を作る前に：</strong>プロジェクトのフォルダと、その中の <code>instance</code> フォルダを開き、上の3種類のファイルを除いてから zip にしてください。<br />
+              <strong>「デプロイ前チェック」は ON のままにしてください：</strong>ON なら、データベース入りの zip は止められ、データは消えません（アプリは停止するので、除いた zip をもう一度アップロードします）。OFF にすると、そのまま上書きされます。<br />
+              <strong>「個別ファイルの配置」でも送らないでください：</strong>チェックがないため、同じ名前のデータベースは上書きされます。
+            </span>
+          </div>
+
           <div class="steps" style="margin-top:14px">
             <div class="step-item">
               <div class="step-num">1</div>
@@ -1004,7 +1018,8 @@
               <div class="step-num">2</div>
               <div class="step-text">
                 <strong>修正済みのファイルをアップロードする</strong><br />
-                Python の場合：修正済みの <code>.zip</code> を選択してアップロード。<br />
+                Python の場合：修正済みの <code>.zip</code> を選択してアップロード。
+                <strong>データベースのファイル（<code>.db</code> など）は入れない。</strong><br />
                 Java の場合：再ビルドした <code>.jar</code> を選択してアップロード。<br />
                 <span style="color:var(--muted)">※ ファイルサイズ上限：200MB</span>
               </div>
