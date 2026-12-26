@@ -1,0 +1,48 @@
+#!/bin/bash
+# notification-deploy
+# NotificationAPI（/srv/notification-service）を、送られてきた版に入れ替えて再起動する。
+# vps-deploy-gate notification から "deploy" として、user の権限で呼ばれる（root は使わない）。
+# GitHub Actions は rsync で /home/user/deploy-staging/notification-service に送る（rrsync で外側には書けない）。
+# これまでリポジトリの deploy_server.sh（/tmp から実行）が行っていたことと同じ（12月21日に読んで写した）。
+# 再起動は /etc/sudoers.d/notification-deploy の
+#   user ALL=(root) NOPASSWD: /usr/bin/systemctl restart notification-api notification-worker
+# で行う。.env・.venv・data は入れ替えない。
+# 設置先: /usr/local/sbin/notification-deploy（root:root 755）
+set -euo pipefail
+
+APP_DIR=/srv/notification-service
+RELEASE_DIR=/home/user/deploy-staging/notification-service
+
+log() { logger -t notification-deploy -- "$*"; echo "[notification-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+
+[ "$(id -un)" = user ] || fail "user で実行してください"
+[ -f "$RELEASE_DIR/requirements.txt" ] || fail "送られてきた版がありません: $RELEASE_DIR"
+[ -d "$APP_DIR" ] || fail "$APP_DIR がありません（最初の用意は手で行う）"
+[ -w "$APP_DIR" ] || fail "$APP_DIR に書けません"
+[ -f "$APP_DIR/.env" ] || fail "$APP_DIR/.env がありません"
+log "開始"
+
+mkdir -p "$APP_DIR/data"
+rsync -a --delete \
+  --exclude '.env' \
+  --exclude '.venv/' \
+  --exclude 'data/' \
+  --exclude '.git/' \
+  "$RELEASE_DIR/" "$APP_DIR/"
+
+[ -x "$APP_DIR/.venv/bin/python" ] || python3 -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/pip" install --quiet --upgrade pip
+"$APP_DIR/.venv/bin/pip" install --quiet -r "$APP_DIR/requirements.txt"
+log "依存関係を更新"
+
+sudo -n /usr/bin/systemctl restart notification-api notification-worker
+
+for _ in $(seq 1 20); do
+  if curl -fsS http://127.0.0.1:5001/health >/dev/null 2>&1; then
+    log "完了（/health OK）"
+    exit 0
+  fi
+  sleep 0.5
+done
+fail "再起動の後の /health が通りません"

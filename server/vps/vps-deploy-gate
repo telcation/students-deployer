@@ -1,0 +1,64 @@
+#!/bin/bash
+# vps-deploy-gate
+# GitHub Actions のデプロイ用鍵の専用の入口（VPS 用。HP の ssh-deploy-gate と同じ形）。
+# VPS の /home/user/.ssh/authorized_keys で、鍵の先頭に次のどれかを付けて使う（鍵はリポジトリごとに1本）:
+#   command="/usr/local/sbin/vps-deploy-gate weather",restrict        … weather-warning（github-actions-vps-weather）
+#   command="/usr/local/sbin/vps-deploy-gate norikae",restrict        … keihan-norikae（github-actions-vps-norikae）
+#   command="/usr/local/sbin/vps-deploy-gate notification",restrict   … NotificationAPI（github-actions-vps-notification）
+#   command="/usr/local/sbin/vps-deploy-gate photo",restrict          … PhotoUploader（github-actions-vps-photo）
+# 許可するのは、鍵ごとに次の2つだけ:
+#   1) rsync の受信（決めたフォルダの中への書き込みのみ。weather は送らないので許可しない）
+#   2) "deploy"（root 所有の反映スクリプトを user の権限で実行）
+# 呼び出しはすべて logger -t vps-deploy-gate で記録する（許可も拒否も）。
+# 設置先: /usr/local/sbin/vps-deploy-gate（root:root 755）
+set -euo pipefail
+
+profile="${1:-}"
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+case "$profile" in
+  weather)
+    STAGE=""
+    DEPLOY=(/usr/local/sbin/weather-warning-deploy)
+    ;;
+  norikae)
+    STAGE=/home/user/norikae-app
+    DEPLOY=(/usr/local/sbin/norikae-deploy)
+    ;;
+  notification)
+    STAGE=/home/user/deploy-staging/notification-service
+    DEPLOY=(/usr/local/sbin/notification-deploy)
+    ;;
+  photo)
+    STAGE=/home/user/deploy-staging/photo-uploader
+    DEPLOY=(/usr/local/sbin/photo-uploader-deploy)
+    ;;
+  *)
+    logger -t vps-deploy-gate "拒否: 不明な profile ${profile:0:50}"
+    echo "vps-deploy-gate: 設定の誤りです" >&2
+    exit 1
+    ;;
+esac
+
+case "$cmd" in
+  "rsync --server "*)
+    if [ -z "$STAGE" ]; then
+      logger -t vps-deploy-gate "拒否($profile): rsync は許可していない"
+      echo "vps-deploy-gate: この鍵では rsync は許可されていません" >&2
+      exit 1
+    fi
+    logger -t vps-deploy-gate "rrsync へ渡す($profile): $STAGE"
+    # rrsync -wo: 書き込みだけを許可（サーバーからの読み出しは拒否）。
+    # パスは $STAGE からの相対パスになり、外側へは出られない。
+    exec /usr/bin/rrsync -wo "$STAGE"
+    ;;
+  "deploy")
+    logger -t vps-deploy-gate "許可($profile): deploy"
+    exec "${DEPLOY[@]}"
+    ;;
+  *)
+    logger -t vps-deploy-gate "拒否($profile): ${cmd:0:200}"
+    echo "vps-deploy-gate: このコマンドは許可されていません" >&2
+    exit 1
+    ;;
+esac

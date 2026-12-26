@@ -1,0 +1,31 @@
+#!/bin/bash
+# norikae-deploy
+# 京阪の乗換案内（/home/user/norikae-app）の依存関係を更新して再起動する。
+# vps-deploy-gate norikae から "deploy" として、user の権限で呼ばれる（root は使わない）。
+# ファイルは GitHub Actions が rsync で /home/user/norikae-app に直接送る（rrsync で外側には書けない）。
+# norikae-app は user のユーザー単位のユニット（Linger あり）なので、sudo は使わない。
+# これまで keihan-norikae の deploy.yml の script が行っていたことと同じ（12月21日に読んで写した）。
+# 設置先: /usr/local/sbin/norikae-deploy（root:root 755）
+set -euo pipefail
+
+APP_DIR=/home/user/norikae-app
+PORT=5011
+
+log() { logger -t norikae-deploy -- "$*"; echo "[norikae-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+
+[ "$(id -un)" = user ] || fail "user で実行してください"
+cd "$APP_DIR"
+log "開始"
+
+[ -x .venv/bin/python ] || fail ".venv がありません（最初の用意は手で行う）"
+.venv/bin/pip install --quiet -r requirements.txt
+log "依存関係を更新"
+
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+systemctl --user restart norikae-app
+sleep 2
+systemctl --user is-active --quiet norikae-app || fail "norikae-app が起動していません"
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)
+[ "$code" != "000" ] || fail "127.0.0.1:$PORT が応答しません"
+log "完了（起動確認OK、HTTP $code）"

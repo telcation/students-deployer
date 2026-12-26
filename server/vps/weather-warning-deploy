@@ -1,0 +1,40 @@
+#!/bin/bash
+# weather-warning-deploy
+# weather-warning（/var/www/weather-warning）を GitHub の main に合わせ、依存関係を更新して再起動する。
+# vps-deploy-gate weather から "deploy" として、user の権限で呼ばれる（root は使わない）。
+# これまで deploy.yml の script と scripts/install_server.sh が行っていたことと同じ（12月21日に読んで写した）。
+# 再起動は /etc/sudoers.d/weather-warning の
+#   user ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart weather-warning.service
+#   user ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart weather-warning-fetch.timer
+# で行う。.env と instance/ は git の管理外なので reset --hard で消えない。
+# 設置先: /usr/local/sbin/weather-warning-deploy（root:root 755）
+set -euo pipefail
+
+APP_DIR=/var/www/weather-warning
+PORT=5010
+
+log() { logger -t weather-warning-deploy -- "$*"; echo "[weather-warning-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+
+[ "$(id -un)" = user ] || fail "user で実行してください"
+[ -d "$APP_DIR/.git" ] || fail "$APP_DIR が git の写しではありません"
+cd "$APP_DIR"
+log "開始"
+
+git fetch --quiet origin main
+git reset --hard --quiet origin/main
+log "版 $(git rev-parse --short HEAD)"
+
+[ -x .venv/bin/python ] || python3 -m venv .venv
+.venv/bin/pip install --quiet --upgrade pip
+.venv/bin/pip install --quiet -r requirements.txt
+mkdir -p instance
+log "依存関係を更新"
+
+sudo -n /usr/bin/systemctl restart weather-warning.service
+sudo -n /usr/bin/systemctl restart weather-warning-fetch.timer || log "注意: weather-warning-fetch.timer の再起動に失敗（これまでも || true で続けていた）"
+sleep 2
+systemctl is-active --quiet weather-warning.service || fail "weather-warning.service が起動していません"
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)
+[ "$code" != "000" ] || fail "127.0.0.1:$PORT が応答しません"
+log "完了（起動確認OK、HTTP $code）"

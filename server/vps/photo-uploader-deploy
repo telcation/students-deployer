@@ -1,0 +1,46 @@
+#!/bin/bash
+# photo-uploader-deploy
+# PhotoUploader（/srv/photo-uploader）を、送られてきた版に入れ替えて再起動する。
+# vps-deploy-gate photo から "deploy" として、user の権限で呼ばれる（root は使わない）。
+# GitHub Actions は rsync で /home/user/deploy-staging/photo-uploader に送る（rrsync で外側には書けない）。
+# これまでリポジトリの deploy/deploy_server.sh（/tmp から実行）が行っていたことと同じ（12月21日に読んで写した）。
+# 再起動と失敗のときのログは /etc/sudoers.d/photo-uploader-deploy の
+#   user ALL=(root) NOPASSWD: /usr/bin/systemctl restart photo-uploader, /usr/bin/systemctl is-active photo-uploader, /usr/bin/journalctl -u photo-uploader -n 50 --no-pager
+# で行う。.env・.venv・data は入れ替えない。
+# 設置先: /usr/local/sbin/photo-uploader-deploy（root:root 755）
+set -euo pipefail
+
+APP_DIR=/srv/photo-uploader
+RELEASE_DIR=/home/user/deploy-staging/photo-uploader
+
+log() { logger -t photo-uploader-deploy -- "$*"; echo "[photo-uploader-deploy] $*"; }
+fail() { log "NG: $*"; exit 1; }
+
+[ "$(id -un)" = user ] || fail "user で実行してください"
+[ -f "$RELEASE_DIR/requirements.txt" ] || fail "送られてきた版がありません: $RELEASE_DIR"
+[ -d "$APP_DIR" ] || fail "$APP_DIR がありません（最初の用意は手で行う）"
+log "開始"
+
+mkdir -p "$APP_DIR/data"
+rsync -a --delete \
+  --exclude '.env' \
+  --exclude '.venv' \
+  --exclude 'data' \
+  "$RELEASE_DIR/" "$APP_DIR/"
+
+python3.12 -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -r "$APP_DIR/requirements.txt"
+log "依存関係を更新"
+
+sudo -n /usr/bin/systemctl restart photo-uploader
+
+for _ in $(seq 1 20); do
+  if curl --fail --silent http://127.0.0.1:5002/health >/dev/null; then
+    log "完了（/health OK）"
+    exit 0
+  fi
+  sleep 1
+done
+
+sudo -n /usr/bin/journalctl -u photo-uploader -n 50 --no-pager || true
+fail "再起動の後の /health が通りません"
