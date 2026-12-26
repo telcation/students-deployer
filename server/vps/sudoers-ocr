@@ -1,0 +1,2 @@
+user ALL=(root) NOPASSWD: /usr/bin/systemctl restart ocr
+user ALL=(root) NOPASSWD: /usr/bin/journalctl -u ocr -n 50 --no-pager
