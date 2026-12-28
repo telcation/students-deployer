@@ -1,6 +1,7 @@
 #!/bin/bash
 # backup_freshness_check.sh（バックアップサーバーで実行）
-# 毎朝、今日の 02:00 のバックアップが最後まで終わったか（バックアップサーバーの両SSD と Google Drive）を確かめ、
+# 毎朝、今日の 02:00 のバックアップが最後まで終わったか（バックアップサーバーの両SSD と Google Drive）と、
+# 05:00 のバックアップサーバー自身の設定の控え（config_backup.sh）が Google Drive に送れたかを確かめ、
 # 終わっていなければ LINE（講師通知）へ1日1通だけ送る。正常なら何も送らない。
 # 送り方: NotificationAPI 経由。API に届かないときだけ LINE に直接送る（/usr/local/lib/notify/notify.sh）。
 # cron: 15 6,7 * * *（07:15 は、06:15 にまだ処理中だったときと、通知に失敗したときのやり直し）
@@ -8,9 +9,10 @@
 #   backup_freshness_check.sh            通常（cron から）
 #   backup_freshness_check.sh --dry-run  判定と送る文を表示するだけ（LINE に送らず、記録も変えない）
 #   backup_freshness_check.sh --test     判定を問わず【試験】付きで1通送る（記録は変えない）
-# 試験用: BF_STATE_DIR・BF_GDRIVE_LOG・BF_SENT_FILE・BF_NOW・BF_LOCK_DIR・BF_LINE_ENV・BF_LINE_URL（直接送る先）・
+# 試験用: BF_CONFIG_DIR・BF_STATE_DIR・BF_GDRIVE_LOG・BF_SENT_FILE・BF_NOW・BF_LOCK_DIR・BF_LINE_ENV・BF_LINE_URL（直接送る先）・
 #         NOTIFY_TEST_API_URL（API の場所）で、見る場所・「いま」・送り先を変えられる（ふだんは付けない）。
 # 12月13日: 通知を NotificationAPI 経由にした。
+# 12月28日: 設定の控えの確認を足した。
 set -u
 MODE="${1:-}"
 case "$MODE" in
@@ -20,6 +22,7 @@ esac
 
 S="${BF_STATE_DIR:-/home/ksk/backup-state}"
 G="${BF_GDRIVE_LOG:-/home/ksk/logs/backup_to_gdrive.log}"
+C="${BF_CONFIG_DIR:-/var/lib/config-backup}"
 SENT="${BF_SENT_FILE:-/var/tmp/backup_freshness.sent}"
 NOW="${BF_NOW:-now}"
 LOCKS="${BF_LOCK_DIR:-/home/ksk/logs}"
@@ -78,6 +81,15 @@ if [ -n "$GEN" ]; then
       grep -qF "===== 完了 世代 $GEN " <<< "$rest" || NG+=("Google Drive に世代 $GEN の完了の記録がない")
     fi
   fi
+fi
+
+# 4. バックアップサーバー自身の設定の控え（今日の成功の記録があるか）
+x=$(head -n 1 "$C/last_ok" 2>/dev/null)
+if [ "${x:0:10}" != "$TODAY_ISO" ]; then
+  e=$(head -n 1 "$C/last_error" 2>/dev/null)
+  [ "${e:0:10}" = "$TODAY_ISO" ] && e="理由: ${e:20:200}" || e="今日の実行の記録がない"
+  x="${x:0:19}"
+  NG+=("設定の控え（05:00）が Google Drive に送れていない（${e}。最後の成功: ${x:-なし}。見方: sudo journalctl -u config-backup -n 40）")
 fi
 
 # 結果

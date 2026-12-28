@@ -1,0 +1,16 @@
+[Unit]
+Description=Back up the settings of this server to Google Drive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/config_backup.sh
+# 1 = the backup failed. backup_freshness_check.sh reports it at 06:15
+SuccessExitStatus=1
+StateDirectory=config-backup
+StateDirectoryMode=0755
+ProtectSystem=strict
+ReadWritePaths=/home/ksk/.cache /home/ksk/.config/rclone
+PrivateTmp=yes
+TimeoutStartSec=3h
