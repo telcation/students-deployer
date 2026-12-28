@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import List, Optional
 
 BASE_DIR = Path(__file__).resolve().parent
-REPORT_DIR = BASE_DIR / "deploy_check_reports"
+# uploads/ の下に置く。ここ以外（アプリの直下など）に置くと、push のたびに反映の rsync --delete で消える
+REPORT_DIR = BASE_DIR / "uploads" / "deploy_check_reports"
 REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
 
