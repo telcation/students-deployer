@@ -56,7 +56,7 @@
 </head>
 
 <body>
-  <p><a href="{{ url_prefix }}/">&laquo; ダッシュボードに戻る</a></p>
+  <p><a href="{{ url_prefix }}/?app={{ request_id }}#app-{{ request_id }}">&laquo; ダッシュボードに戻る</a></p>
 
   <div class="card">
     <h2 style="margin-top:0;">{{ app_name }} のログ</h2>

@@ -227,8 +227,8 @@
 
         <div class="links">
           {%- if r.state_class == "ok" %}<a class="btn" href="{{ r.public_url }}" target="_blank" rel="noopener">アプリを開く</a>{% endif %}
-          {%- if r.report_exists %}<a class="btn" href="{{ url_prefix }}/report/{{ r.id }}" target="_blank">チェックレポート</a>{% endif %}
-          {%- if usable and runs and r.last_upload %}<a class="btn" href="{{ url_prefix }}/logs/{{ r.id }}" target="_blank">ログを見る</a>{% endif -%}
+          {%- if r.report_exists %}<a class="btn" href="{{ url_prefix }}/report/{{ r.id }}">チェックレポート</a>{% endif %}
+          {%- if usable and runs and r.last_upload %}<a class="btn" href="{{ url_prefix }}/logs/{{ r.id }}">ログを見る</a>{% endif -%}
         </div>
       </div>
 

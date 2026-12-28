@@ -941,7 +941,7 @@ def students_report(request_id: int):
         return _render_with_msg("チェックレポートはありません（チェックOFF、または問題なし）。", student_id)
     # 「ログを見る」と同じ「ダッシュボードに戻る」を足す（前に作ったレポートにも出るように、表示のときに入れる）
     html = report.read_text(encoding="utf-8", errors="replace")
-    back = f'<p style="margin:0 0 14px;font-size:16px;"><a href="{URL_PREFIX}/" style="color:#2563eb;">&laquo; ダッシュボードに戻る</a></p>'
+    back = f'<p style="margin:0 0 14px;font-size:16px;"><a href="{URL_PREFIX}/?app={request_id}#app-{request_id}" style="color:#2563eb;">&laquo; ダッシュボードに戻る</a></p>'
     return html.replace('<div class="page">', '<div class="page">\n    ' + back, 1)
 
 
