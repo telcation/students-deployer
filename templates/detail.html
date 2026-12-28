@@ -74,7 +74,7 @@
             <div class="content">
                 <p>
                     <strong>{{ c.author_id }}</strong>
-                    <small class="has-text-grey">{{ c.created_at }}</small>
+                    <small class="has-text-grey">{{ c.created_at|jst }}</small>
                     {% if c.edited %}
                     <small class="has-text-grey">(編集済み)</small>
                     {% endif %}

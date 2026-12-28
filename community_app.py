@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from datetime import datetime, timedelta
 from flask import Flask, render_template, request, session, redirect, url_for, g
 import re
 import secrets
@@ -15,6 +16,19 @@ LAN_BASE_URL = str(getattr(config, "LAN_BASE_URL", "")).rstrip("/")
 
 # 共用の番号（999999 など、9 で始まる番号）の記録を残す日数
 SHARED_LOG_KEEP_DAYS = 180
+
+
+@app.template_filter("jst")
+def utc_to_jst(value) -> str:
+    """comments の日時（SQLite の CURRENT_TIMESTAMP ＝ UTC）を、画面用の日本時間にする。
+
+    DB の値は UTC のまま変えない（前の投稿と新しい投稿で基準が混ざらないように）。
+    """
+    try:
+        utc = datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(value or "")
+    return (utc + timedelta(hours=9)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # Student ID validation helpers
