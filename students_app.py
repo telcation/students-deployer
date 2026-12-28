@@ -18,7 +18,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
-from flask import Flask, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, flash, redirect, render_template, request, send_file, session, url_for
 
 # --- local imports (same dir) ---
 BASE_DIR = Path(__file__).resolve().parent
@@ -779,39 +779,88 @@ def _deploy_check(kind: str, upload_path: Path, filename: str, enabled: bool) ->
 # ============================================================
 # Views
 # ============================================================
+KIND_LABELS = {
+    "static": "静的サイト",
+    "flask": "Flask",
+    "streamlit": "Streamlit",
+    "spring": "Spring Boot",
+}
+
+
+def _report_has_ng(report: Path) -> bool:
+    """チェックレポートに NG（公開を止めた指摘）があるか。注意（WARN）だけのレポートと見分ける。"""
+    try:
+        return 'class="badge badge-ng"' in report.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def _view_state(r) -> tuple[str, str, str]:
+    """画面に出す状態を1つにまとめる。戻り値は（色分けの名前, 表示, 次にすること）。"""
+    if r.status == "received":
+        return "wait", "申請中", "受付の処理をしています。しばらくしてから「最新の状態にする」を押してください。"
+    if r.status == "error":
+        return "bad", "申請エラー", "公開する場所を作れませんでした。講師に連絡してください。"
+    if r.status == "done":
+        return "wait", "ファイル提出待ち", "公開する場所ができました。ファイルを提出すると公開されます。"
+    if r.status == "public":
+        if r.request_kind == "static" or r.service_state == "active":
+            return "ok", "公開中", ""
+        return "bad", "動いていません", "公開したアプリが止まっています。「ログを見る」で、最後のほうのエラーを確かめてください。"
+    if r.status == "stopped":
+        if r.report_ng:
+            return "bad", "要修正", "新しいファイルは公開されていません。「チェックレポート」の指摘を直して、もう一度提出してください。"
+        if r.request_kind == "static":
+            return "bad", "要再提出", "新しいファイルは公開されていません。もう一度提出してください。"
+        return "stop", "停止中", "直したファイルを提出するか、「その他の操作」の「再デプロイ」を押すと公開に戻ります。"
+    return "stop", _status_jp(r.status), ""
+
+
 def _render_with_msg(msg: str, student_id: str):
+    """ダッシュボードを表示する。msg はその場で出すエラーの文（成功の文は _done で出す）。"""
     reqs = requests_db.list_by_student(REQUESTS_DB_PATH, student_id)
     term = _term_of(student_id)
 
     for r in reqs:
-        r.status_jp = _status_jp(getattr(r, "status", ""))
         r.public_url = _public_url(term, student_id, r.app_name, r.request_kind) if r.status in ("done", "public", "stopped") else ""
-        r.runtime_state = "pending"
         r.service_state = ""
-        r.report_exists = _report_path(student_id, int(r.id)).exists()
+        report = _report_path(student_id, int(r.id))
+        r.report_exists = report.exists()
+        r.report_ng = r.report_exists and _report_has_ng(report)
 
         if r.request_kind in ("flask", "streamlit", "spring") and r.status in ("done", "public", "stopped"):
             service_name, _ = _service_and_appdir(term, student_id, r.app_name, r.request_kind)
             r.service_state = _get_service_state(service_name)
-            if r.status == "stopped":
-                r.runtime_state = "stopped"
-            else:
-                r.runtime_state = "running" if r.service_state == "active" else "stopped"
 
-        if r.request_kind == "static" and r.status in ("done", "public", "stopped"):
-            r.runtime_state = "static"
+        r.kind_label = KIND_LABELS.get(r.request_kind, r.request_kind)
+        r.state_class, r.state_label, r.next_step = _view_state(r)
+
+    # 開いておくアプリ: いま操作したもの → 1つしかないならそれ → 提出待ちのもの
+    raw = request.form.get("request_id") or request.args.get("app") or ""
+    open_id = int(raw) if raw.isdecimal() else 0
+    target_id = open_id if any(r.id == open_id for r in reqs) else 0  # 結果の文は、このアプリの中に出す（0 なら画面の上）
+    if not target_id:
+        waiting = [r.id for r in reqs if r.status == "done"]
+        open_id = reqs[0].id if len(reqs) == 1 else (waiting[0] if waiting else 0)
 
     return render_template(
         "students_dashboard.html",
         msg=msg,
         student_id=student_id,
         reqs=reqs,
+        open_id=open_id,
+        target_id=target_id,
+        # 新規申請でエラーになったときは、入力した内容を残して申請の欄を開いておく
+        new_form=request.form if request.path == f"{URL_PREFIX}/request" else {},
         config=config,
         url_prefix=URL_PREFIX,
-        require_pin=REQUIRE_PIN,
-        deploy_check_default=DEPLOY_CHECK_DEFAULT,
     )
 
+
+def _done(msg: str, request_id: int):
+    """成功の文を出して、操作したアプリの所に戻る（画面を更新しても、同じ操作は繰り返されない）。"""
+    flash(msg, "ok")
+    return redirect(url_for("students_dashboard", app=request_id, _anchor=f"app-{request_id}"))
 
 
 # ============================================================
@@ -1098,7 +1147,7 @@ def students_request():
             pass
         return _render_with_msg(f"初回公開枠の作成に失敗しました。講師に連絡してください。({e})", student_id)
 
-    return redirect(url_for("students_dashboard"))
+    return _done(f"「{app_name}」を申請しました。次に、ファイルを提出してください。", request_id)
 
 
 def _redeploy_now(row, term: str, student_id: str):
@@ -1120,7 +1169,7 @@ def _redeploy_now(row, term: str, student_id: str):
             event = "republish" if prev_status == "stopped" else "publish"
             public_url = _public_url(term, student_id, row.app_name, row.request_kind, force_public=True)
             _notify_line_event(event, student_id=student_id, term=term, app_name=row.app_name, request_kind=row.request_kind, public_url=public_url, ok=True)
-            return redirect(url_for("students_dashboard"))
+            return _done(f"「{row.app_name}」を再デプロイしました。", request_id)
 
         if row.request_kind == "flask":
             service_name, app_dir = _service_and_appdir(term, student_id, row.app_name, "flask")
@@ -1143,7 +1192,7 @@ def _redeploy_now(row, term: str, student_id: str):
             event = "republish" if prev_status == "stopped" else "publish"
             public_url = _public_url(term, student_id, row.app_name, row.request_kind, force_public=True)
             _notify_line_event(event, student_id=student_id, term=term, app_name=row.app_name, request_kind=row.request_kind, public_url=public_url, ok=True)
-            return redirect(url_for("students_dashboard"))
+            return _done(f"「{row.app_name}」を再デプロイしました。", request_id)
 
         if row.request_kind == "streamlit":
             service_name, app_dir = _service_and_appdir(term, student_id, row.app_name, "streamlit")
@@ -1168,7 +1217,7 @@ def _redeploy_now(row, term: str, student_id: str):
             event = "republish" if prev_status == "stopped" else "publish"
             public_url = _public_url(term, student_id, row.app_name, row.request_kind, force_public=True)
             _notify_line_event(event, student_id=student_id, term=term, app_name=row.app_name, request_kind=row.request_kind, public_url=public_url, ok=True)
-            return redirect(url_for("students_dashboard"))
+            return _done(f"「{row.app_name}」を再デプロイしました。", request_id)
 
         # static
         public_dir = common_paths.public_dir(term, student_id, row.app_name)
@@ -1179,7 +1228,7 @@ def _redeploy_now(row, term: str, student_id: str):
         event = "republish" if prev_status == "stopped" else "publish"
         public_url = _public_url(term, student_id, row.app_name, row.request_kind, force_public=True)
         _notify_line_event(event, student_id=student_id, term=term, app_name=row.app_name, request_kind=row.request_kind, public_url=public_url, ok=True)
-        return redirect(url_for("students_dashboard"))
+        return _done(f"「{row.app_name}」を再デプロイしました。", request_id)
 
     except Exception as e:
         _mark_stopped_on_fail(term, student_id, row, request_id, str(e))
@@ -1276,7 +1325,9 @@ def students_upload():
                 )
 
             return _render_with_msg(
-                "チェックで致命的な問題（NG）が見つかったため、デプロイせず停止状態にしました。『チェックレポート』を確認してください。",
+                f"チェックで問題（NG）が見つかったため、「{row.app_name}」の新しいファイルは公開していません。"
+                + ("" if row.request_kind == "static" else "アプリは停止しています。")
+                + "「チェックレポート」の指摘を直して、もう一度提出してください。",
                 student_id
             )
 
@@ -1358,7 +1409,8 @@ def students_upload():
         event = "republish" if prev_status == "stopped" else "publish"
         public_url = _public_url(term, student_id, row.app_name, row.request_kind, force_public=True)
         _notify_line_event(event, student_id=student_id, term=term, app_name=row.app_name, request_kind=row.request_kind, public_url=public_url, ok=True)
-        return redirect(url_for("students_dashboard"))
+        note = "チェックで注意が見つかったので、「チェックレポート」も確かめてください。" if issues else "「アプリを開く」で動きを確かめてください。"
+        return _done(f"「{row.app_name}」を公開しました。{note}", request_id)
 
     except Exception as e:
         _mark_stopped_on_fail(term, student_id, row, request_id, str(e))
@@ -1472,9 +1524,9 @@ def students_upload_extra():
         except Exception:
             pass
 
-        return _render_with_msg(
-            f"「{filename}」を配置しました。反映するには「再デプロイ（アップロード不要）」を押してください。",
-            student_id,
+        return _done(
+            f"「{filename}」を配置しました。反映するには、「その他の操作」の「再デプロイ（アップロード不要）」を押してください。",
+            request_id,
         )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1537,7 +1589,7 @@ def students_stop():
         public_url = _public_url(term, student_id, row.app_name, row.request_kind, force_public=True)
         _notify_line_event("stop", student_id=student_id, term=term, app_name=row.app_name, request_kind=row.request_kind, public_url=public_url, ok=True)
 
-    return redirect(url_for("students_dashboard"))
+    return _done(f"「{row.app_name}」を停止しました。", request_id)
 
 
 if __name__ == "__main__":

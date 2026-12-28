@@ -5,480 +5,409 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>受講者 - 申請ダッシュボード</title>
+  <title>デプロイアプリ - 受講者ダッシュボード</title>
+  <link rel="icon" href="/class_logo.png">
   <style>
-    body {
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-      max-width: 1400px;
-      margin: 20px auto;
-      padding: 0 14px;
-      line-height: 1.6;
-      background: #f8fafc;
-    }
+    :root { --ink: #0f172a; --sub: #3f4c60; --blue: #0057b8; --line: #b9c5d4; --pale: #f3f6fa; --red: #b91c1c; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: #fff; color: var(--ink); font: 18px/1.7 "Noto Sans JP", "Yu Gothic UI", Meiryo, system-ui, sans-serif; }
+    a { color: var(--blue); }
+    .wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
+    :focus-visible { outline: 3px solid #f0780f; outline-offset: 3px; }
 
-    /* 新規申請を上、申請一覧を下に固定（PCでも左右にしない） */
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 14px;
-    }
+    header { border-bottom: 1px solid var(--line); }
+    header .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding-top: 16px; padding-bottom: 16px; }
+    header img { width: 72px; height: auto; }
+    header .title { flex: 1 1 260px; }
+    header nav { display: flex; flex-wrap: wrap; gap: 4px 22px; }
+    header nav a { padding: 8px 0; }
+    h1 { margin: 0; font-size: 28px; line-height: 1.35; }
+    h2 { margin: 0; font-size: 24px; line-height: 1.4; }
+    h3 { margin: 0; font-size: 24px; line-height: 1.35; overflow-wrap: anywhere; }
+    h4 { margin: 0; font-size: 20px; line-height: 1.5; }
+    p { margin: 0; }
+    .sub { color: var(--sub); }
 
-    @media (min-width: 860px) {
-      .grid {
-        grid-template-columns: 1fr;
-      }
-    }
+    main.wrap { padding-top: 24px; padding-bottom: 60px; }
+    .flash { margin-bottom: 20px; padding: 14px 18px; border: 2px solid; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
+    .flash.ok { border-color: #15803d; background: #effaf2; }
+    .flash.err { border-color: var(--red); background: #fef3f2; }
 
-    .card {
-      background: #fff;
-      border: 1px solid #e5e7eb;
-      border-radius: 16px;
-      padding: 18px;
-      box-shadow: 0 8px 22px rgba(2, 6, 23, .06);
-    }
+    .btn, button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 22px; border: 2px solid var(--blue); border-radius: 8px; background: #fff; color: var(--blue); font: inherit; font-size: 20px; font-weight: 700; line-height: 1.4; text-decoration: none; cursor: pointer; }
+    .btn:hover, button:hover { background: #e8f1fb; }
+    button.primary { background: var(--blue); color: #fff; }
+    button.primary:hover { background: #00458f; }
+    button.danger { border-color: var(--red); color: var(--red); }
+    button.danger:hover { background: #fef3f2; }
+    button:disabled { opacity: .55; cursor: wait; }
 
-    h1 {
-      font-size: 1.35rem;
-      margin: 0 0 8px;
-    }
+    .listhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; margin: 32px 0 12px; }
 
-    h2 {
-      font-size: 1.05rem;
-      margin: 0 0 10px;
-    }
+    /* 開け閉めする欄（新規申請・ファイルの提出・その他の操作） */
+    details > summary { cursor: pointer; font-size: 20px; font-weight: 700; color: var(--blue); min-height: 48px; padding: 9px 18px; }
+    details > summary:hover { background: #e8f1fb; }
+    .inner { padding: 6px 18px 20px; }
+    .new { border: 2px solid var(--blue); border-radius: 10px; overflow: hidden; }
 
-    label {
-      display: block;
-      margin-top: 10px;
-      font-weight: 800;
-      color: #334155;
-      font-size: .95rem;
-    }
+    .app { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 18px; overflow: hidden; scroll-margin-top: 12px; }
+    .apphead { padding: 16px 18px; }
+    .nameline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+    .state { padding: 2px 14px; border-radius: 6px; font-weight: 700; color: #fff; white-space: nowrap; }
+    .state.ok { background: #15803d; }
+    .state.wait { background: var(--blue); }
+    .state.bad { background: var(--red); }
+    .state.stop { background: #475569; }
+    .next { margin-top: 8px; font-weight: 700; }
+    .desc { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .url { overflow-wrap: anywhere; }
+    .links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    .links:empty { display: none; }
+    .tools { display: grid; grid-template-columns: 1fr 1fr; }
+    .tools:has(> details[open]) { grid-template-columns: 1fr; }
+    .tools > details { border-top: 1px solid var(--line); min-width: 0; }
+    .tools > details[open] > summary { background: var(--pale); }
+    .tools > details > .inner { padding-top: 14px; }
 
-    input,
-    select {
-      width: 100%;
-      padding: 11px;
-      border: 1px solid #d1d5db;
-      border-radius: 12px;
-      margin-top: 6px;
-      font-size: 1rem;
-      background: #fff;
-    }
+    label.field, .field { display: block; margin-top: 16px; font-weight: 700; }
+    .field .sub { font-weight: 400; }
+    input[type=text], select, textarea { display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border: 1px solid #64748b; border-radius: 8px; background: #fff; color: var(--ink); font: inherit; }
+    fieldset { margin: 16px 0 0; padding: 0; border: 0; }
+    legend { padding: 0; font-weight: 700; }
+    .kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 6px; }
+    .check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+    .kinds .check { padding: 10px 14px; border: 1px solid #64748b; border-radius: 8px; }
+    .kinds .check:has(:checked) { border-color: var(--blue); box-shadow: inset 0 0 0 2px var(--blue); }
+    .check input { flex: none; width: 22px; height: 22px; margin: 5px 0 0; accent-color: var(--blue); }
+    form button { margin-top: 16px; }
 
-    button {
-      margin-top: 12px;
-      padding: 11px 14px;
-      border: 0;
-      border-radius: 12px;
-      font-weight: 900;
-      cursor: pointer;
-      background: #4f46e5;
-      color: #fff;
-    }
+    .drop { position: relative; padding: 22px 16px; border: 2px dashed #64748b; border-radius: 10px; background: var(--pale); text-align: center; }
+    .drop.over { border-color: var(--blue); background: #e8f1fb; }
+    .drop:focus-within { outline: 3px solid #f0780f; outline-offset: 3px; }
+    .drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+    .picked { font-weight: 700; overflow-wrap: anywhere; }
+    .picked.ok { color: #15803d; }
+    .picked.bad { color: var(--red); }
 
-    button.secondary {
-      background: #0ea5e9;
-    }
+    .off { margin-top: 14px; }
+    .off > summary { min-height: 0; padding: 4px 0; font-size: 18px; font-weight: 400; }
+    .op { padding: 16px 0; border-top: 1px solid var(--line); }
+    .op:first-child { padding-top: 0; border-top: 0; }
+    .op:last-child { padding-bottom: 0; }
 
-    button.danger {
-      background: #ef4444;
-    }
+    .busy { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(15, 23, 42, .6); z-index: 10; }
+    .busy[hidden] { display: none; }
+    .busy div { max-width: 560px; padding: 26px 30px; border-radius: 12px; background: #fff; text-align: center; }
 
-    button:disabled {
-      opacity: .45;
-      cursor: not-allowed;
-    }
-
-    .muted {
-      color: #475569;
-      font-size: .92rem;
-    }
-
-    .flash {
-      margin-top: 14px;
-      padding: 12px;
-      border-radius: 12px;
-      white-space: pre-wrap;
-      border: 1px solid #cbd5e1;
-      background: #f1f5f9;
-    }
-
-    .row {
-      display: flex;
-      gap: 10px;
-      align-items: center;
-      flex-wrap: wrap;
-    }
-
-    .pill {
-      display: inline-block;
-      padding: 3px 10px;
-      border-radius: 999px;
-      font-weight: 900;
-      font-size: .85rem;
-      background: #e2e8f0;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-
-    th,
-    td {
-      border-top: 1px solid #e5e7eb;
-      padding: 10px 8px;
-      font-size: .95rem;
-      vertical-align: top;
-    }
-
-    th {
-      text-align: left;
-      color: #334155;
-      background: #fafafa;
-    }
-
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 10px;
-    }
-
-    a.btnlink {
-      text-decoration: none;
-      padding: 10px 12px;
-      border-radius: 12px;
-      font-weight: 900;
-      border: 1px solid #e5e7eb;
-      background: #fff;
-      color: #111827;
-    }
-
-    .hint {
-      font-size: .9rem;
-      color: #475569;
-    }
-
-    .small {
-      font-size: .88rem;
-    }
-
-    /* ドラッグ＆ドロップエリア */
-    .drop-zone {
-      position: relative;
-      border: 2px dashed #94a3b8;
-      border-radius: 10px;
-      padding: 14px 12px;
-      margin-top: 8px;
-      text-align: center;
-      cursor: pointer;
-      background: #f8fafc;
-      transition: background .15s, border-color .15s;
-    }
-    .drop-zone.drag-over {
-      background: #eff6ff;
-      border-color: #3b82f6;
-    }
-    .drop-zone input[type=file] {
-      position: absolute;
-      inset: 0;
-      opacity: 0;
-      cursor: pointer;
-      width: 100%;
-      height: 100%;
-      margin: 0;
-      padding: 0;
-    }
-    .drop-zone .dz-label {
-      font-size: .85rem;
-      color: #475569;
-      pointer-events: none;
-    }
-    .drop-zone .dz-name {
-      font-size: .83rem;
-      color: #16a34a;
-      font-weight: 700;
-      margin-top: 4px;
-      min-height: 1em;
+    @media (max-width: 640px) {
+      .wrap { padding-left: 16px; padding-right: 16px; }
+      header img { width: 56px; }
+      h1 { font-size: 24px; }
+      .tools { grid-template-columns: 1fr; }
+      .links .btn, form button { width: 100%; }
     }
   </style>
 </head>
 
 <body>
-
-  <div class="topbar">
-    <div>
-      <h1>受講者 - 申請ダッシュボード</h1>
-      <div class="muted">ログイン受講者番号: <span class="pill">{{ student_id }}</span></div>
+  <header>
+    <div class="wrap">
+      <img src="/class_logo.png" alt="">
+      <div class="title">
+        <h1>デプロイアプリ</h1>
+        <p class="sub">受講者番号 <strong>{{ student_id }}</strong></p>
+      </div>
+      <nav aria-label="メニュー">
+        <a href="/">トップページ</a>
+        <a href="/manual.html" target="_blank">マニュアル</a>
+        <a href="{{ url_for('students_logout') }}">ログアウト</a>
+      </nav>
     </div>
-    <div class="row">
-      <a class="btnlink" href="{{ url_for('students_logout') }}">ログアウト</a>
+  </header>
+
+  <main class="wrap">
+    {% set done_texts = get_flashed_messages(category_filter=["ok"]) %}
+    {% macro messages() %}
+    {% for text in done_texts %}
+    <div class="flash ok" role="status">{{ text }}</div>
+    {% endfor %}
+    {% if msg %}
+    <div class="flash err" role="alert">{{ msg }}</div>
+    {% endif %}
+    {% endmacro %}
+    {% if not target_id %}{{ messages() }}{% endif %}
+
+    <!-- 新規申請 -->
+    <details class="new" {% if not reqs or new_form %}open{% endif %}>
+      <summary>新しいアプリを申請する</summary>
+      <div class="inner">
+        <p>アプリごとに1回だけ行います。申請すると公開する場所ができ、続けてファイルを提出できます。</p>
+        <form method="post" action="{{ url_for('students_request') }}" data-busy="公開する場所を作っています">
+          <label class="field">アプリ名
+            <span class="sub">（半角の英数字と _ -、40文字まで。URLになります）</span>
+            <input type="text" name="app_name" value="{{ new_form.app_name }}" placeholder="例: calendar" maxlength="40"
+              pattern="[A-Za-z0-9_\-]+" title="半角の英数字、_、- だけが使えます" autocomplete="off" required>
+          </label>
+
+          <fieldset>
+            <legend>アプリの種別</legend>
+            <div class="kinds">
+              {% for value, name, note in [
+                ("static", "静的サイト", "HTML・CSS・JavaScript だけ"),
+                ("flask", "Flask", "Python の Webアプリ"),
+                ("streamlit", "Streamlit", "Python の Streamlit で作った画面"),
+                ("spring", "Spring Boot", "Java の Webアプリ")] %}
+              <label class="check">
+                <input type="radio" name="request_kind" value="{{ value }}" {% if new_form.request_kind == value %}checked{% endif %} required>
+                <span><strong>{{ name }}</strong><br><span class="sub">{{ note }}</span></span>
+              </label>
+              {% endfor %}
+            </div>
+          </fieldset>
+
+          <label class="field" id="pythonBox" hidden>Python のバージョン
+            <span class="sub">（開発に使ったものと同じにします）</span>
+            <select name="python_version">
+              {% for v in config.SUPPORTED_PYTHON_VERSIONS %}
+              <option value="{{ v }}" {% if v == (new_form.python_version or config.DEFAULT_PYTHON_VERSION) %}selected{% endif %}>{{ v }}</option>
+              {% endfor %}
+            </select>
+          </label>
+
+          <label class="field" id="javaBox" hidden>Java のバージョン
+            <span class="sub">（ビルドに使ったものと同じにします）</span>
+            <select name="java_release">
+              {% for v in config.SUPPORTED_JAVA_RELEASES %}
+              <option value="{{ v }}" {% if v|string == (new_form.java_release or config.DEFAULT_JAVA_RELEASE)|string %}selected{% endif %}>{{ v }}</option>
+              {% endfor %}
+            </select>
+          </label>
+
+          <label class="field">アプリの概要
+            <span class="sub">（書かなくても申請できます。200文字まで）</span>
+            <textarea name="app_desc" maxlength="200" rows="3" placeholder="例: 予定を登録して一覧表示します。">{{ new_form.app_desc }}</textarea>
+          </label>
+
+          <button type="submit" class="primary">申請する</button>
+        </form>
+      </div>
+    </details>
+
+    <div class="listhead">
+      <h2>自分のアプリ（{{ reqs|length }}件）</h2>
+      <a href="{{ url_for('students_dashboard') }}">最新の状態にする</a>
     </div>
-  </div>
 
-  {% if msg %}
-  <div class="flash">{{ msg }}</div>
-  {% endif %}
+    {% if not reqs %}
+    <p>申請したアプリはまだありません。上の「新しいアプリを申請する」から始めてください。</p>
+    {% endif %}
 
-  <div class="grid">
-    <!-- 新規申請（上） -->
-    <div class="card">
-      <h2>新規申請</h2>
-      <div class="muted">申請内容（バージョン等）は初回デプロイに反映されます。</div>
-
-      <form method="post" action="{{ url_for('students_request') }}">
-        <label>アプリ名（英数字/ _ / -、1〜32文字）</label>
-        <input type="text" name="app_name" placeholder="例: calendar" required>
-
-        <label>種別</label>
-        <select name="request_kind" id="kind" required>
-          <option value="static">静的サイト（HTML/CSS/JS）</option>
-          <option value="flask">Flask（Python）</option>
-          <option value="streamlit">Streamlit（Python）</option>
-          <option value="spring">Spring Boot（Java）</option>
-        </select>
-
-        <label>アプリの概要（200文字まで・日本語OK）</label>
-        <textarea name="app_desc" maxlength="200" rows="3" placeholder="例: 予定を登録して一覧表示します。トップに今日の予定を表示します。"></textarea>
-
-        <div id="flaskBox" style="display:none;">
-          <label>Python バージョン</label>
-          <select name="python_version">
-            {% for v in config.SUPPORTED_PYTHON_VERSIONS %}
-            <option value="{{ v }}" {% if v==config.DEFAULT_PYTHON_VERSION %}selected{% endif %}>{{ v }}</option>
-            {% endfor %}
-          </select>
+    {% for r in reqs %}
+    {% set runs = r.request_kind in ("flask", "streamlit", "spring") %}
+    {% set usable = r.status in ("done", "public", "stopped") %}
+    {# 選べるファイル。singles は単体で送れるもの（静的サイトはいつでも、Flask はチェックが OFF のときだけ） #}
+    {% set singles = ".html .htm .css .js .json .png .jpg .jpeg .gif .svg .webp .ico .txt" %}
+    {% set main_ext = ".jar" if r.request_kind == "spring" else ".zip" %}
+    {% set ext = main_ext ~ " " ~ singles if r.request_kind == "static" else main_ext %}
+    {% set ext_off = main_ext ~ " " ~ singles if r.request_kind in ("static", "flask") else main_ext %}
+    <article class="app" id="app-{{ r.id }}">
+      <div class="apphead">
+        {% if r.id == target_id %}{{ messages() }}{% endif %}
+        <div class="nameline">
+          <h3>{{ r.app_name }}</h3>
+          <span class="state {{ r.state_class }}">{{ r.state_label }}</span>
+          <span class="sub">{{ r.kind_label }}{% if r.python_version %}（Python {{ r.python_version }}）{% elif r.java_release %}（Java {{ r.java_release }}）{% endif %}</span>
         </div>
+        {% if r.next_step %}<p class="next">{{ r.next_step }}</p>{% endif %}
+        {% if r.app_desc %}<p class="desc">{{ r.app_desc }}</p>{% endif %}
+        {% if r.last_upload %}
+        <p class="sub">最後に提出したファイル: {{ r.last_upload }}（{{ (r.last_upload_at or "")[:16] }}）</p>
+        {% endif %}
+        {% if r.public_url %}<p class="sub url">URL: {{ r.public_url }}</p>{% endif %}
 
-        <div id="springBox" style="display:none;">
-          <label>Java バージョン（release）</label>
-          <select name="java_release">
-            {% for v in config.SUPPORTED_JAVA_RELEASES %}
-            <option value="{{ v }}" {% if v|string==config.DEFAULT_JAVA_RELEASE|string %}selected{% endif %}>{{ v }}</option>
-            {% endfor %}
-          </select>
+        <div class="links">
+          {%- if r.state_class == "ok" %}<a class="btn" href="{{ r.public_url }}" target="_blank" rel="noopener">アプリを開く</a>{% endif %}
+          {%- if r.report_exists %}<a class="btn" href="{{ url_prefix }}/report/{{ r.id }}" target="_blank">チェックレポート</a>{% endif %}
+          {%- if usable and runs and r.last_upload %}<a class="btn" href="{{ url_prefix }}/logs/{{ r.id }}" target="_blank">ログを見る</a>{% endif -%}
         </div>
+      </div>
 
-        <div class="row">
-          <button type="submit">申請する</button>
-          <button type="button" class="secondary" onclick="window.location.reload();">
-            申請一覧を更新する
-          </button>
+      {% if usable %}
+      <div class="tools">
+      <!-- ファイルの提出 -->
+      <details name="upload" {% if r.id == open_id %}open{% endif %}>
+        <summary>ファイルを提出する</summary>
+        <div class="inner">
+          <form method="post" action="{{ url_for('students_upload') }}" enctype="multipart/form-data"
+            data-busy="「{{ r.app_name }}」を提出しています">
+            <input type="hidden" name="request_id" value="{{ r.id }}">
+            <div class="drop" data-ext="{{ ext }}" data-ext-on="{{ ext }}" data-ext-off="{{ ext_off }}">
+              <input type="file" name="file" accept="{{ ext|replace(' ', ',') }}" aria-label="{{ r.app_name }} の {{ main_ext }} ファイル" required>
+              <p>ここに <strong>{{ main_ext }}</strong> ファイルをドロップするか、クリックして選びます{% if r.request_kind == "static" %}<br><span class="sub">（.html などを1つだけ送ることもできます）</span>{% endif %}</p>
+              <p class="picked" aria-live="polite"></p>
+            </div>
+            <button type="submit" class="primary">提出して公開する</button>
+
+            <details class="off">
+              <summary>デプロイ前チェック: <span class="chk">ON</span></summary>
+              <p>提出したファイルに問題がないかを調べ、問題があれば公開を止めます。<strong>ふだんは ON のままにしてください。</strong></p>
+              <label class="check">
+                <input type="checkbox" name="deploy_check" value="off">
+                <span>OFF にする（{% if r.request_kind in ("flask", "streamlit") %}zip にデータベースが入っていると、サーバーのデータが上書きされて消えます{% else %}問題があっても、そのまま公開します{% endif %}）</span>
+              </label>
+            </details>
+          </form>
         </div>
+      </details>
 
-      </form>
+      <!-- その他の操作 -->
+      <details {% if r.id == open_id and r.status == "stopped" and not r.report_ng and runs %}open{% endif %}>
+        <summary>その他の操作</summary>
+        <div class="inner">
+          <div class="op">
+            <h4>再デプロイ（アップロード不要）</h4>
+            <p>{% if runs %}サーバーにあるファイルのまま、アプリを起動し直します。止めたアプリを公開に戻すときや、.env を配置した後に使います。{% else %}サーバーにあるファイルのまま、「公開中」に戻します。{% endif %}</p>
+            <form method="post" action="{{ url_for('students_restart') }}" data-busy="「{{ r.app_name }}」を再デプロイしています">
+              <input type="hidden" name="request_id" value="{{ r.id }}">
+              <button type="submit">再デプロイする</button>
+            </form>
+          </div>
 
-    </div>
-
-    <!-- 申請一覧（下） -->
-    <div class="card">
-      <h2>申請一覧</h2>
-      <div class="hint">※「申請中」は編集不可（ボタン非表示）。申請取消は不可（必要なら講師が緊急削除）。</div>
-      <div style="margin-top:10px;"></div>
-
-      {% if not reqs %}
-      <div class="muted">申請がまだありません。</div>
-      {% else %}
-      <table>
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>アプリ名</th>
-            <th>種別</th>
-            <th>状態</th>
-            <th>アップロード</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for r in reqs %}
-          <tr>
-            <td>{{ r.id }}</td>
-            <td>
-              <div style="font-weight:900">{{ r.app_name }}</div>
-              {% if r.app_desc %}
-              <div class="muted small" style="white-space:pre-wrap;">{{ r.app_desc }}</div>
-              {% endif %}
-              <div class="small muted">{{ r.created_at }}</div>
-            </td>
-            <td>{{ r.request_kind }}</td>
-            <td>
-              <div class="pill">{{ r.status_jp if r.status_jp is defined else r.status }}</div>
-
-              {% if r.public_url is defined and r.public_url %}
-              <div class="small" style="margin-top:6px;">
-                <a class="btnlink" href="{{ r.public_url }}" target="_blank">{{ r.public_url }}</a>
+          {% if runs %}
+          <div class="op">
+            <h4>個別ファイルの配置（.env など）</h4>
+            <p>zip や jar に入れられないファイルを、1つだけサーバーに置きます。デプロイ前チェックは通りません。app.py、requirements.txt、zip、jar は置けません。</p>
+            <form method="post" action="{{ url_for('students_upload_extra') }}" enctype="multipart/form-data"
+              data-busy="ファイルを配置しています">
+              <input type="hidden" name="request_id" value="{{ r.id }}">
+              <div class="drop" data-deny=".zip .jar" style="margin-top:12px">
+                <input type="file" name="file" aria-label="{{ r.app_name }} に配置するファイル" required>
+                <p>ここにファイルをドロップするか、クリックして選びます</p>
+                <p class="picked" aria-live="polite"></p>
               </div>
-              {% endif %}
+              <label class="check" style="margin-top:12px">
+                <input type="checkbox" name="confirm_understood" value="on" required>
+                <span>同じ名前のファイルがサーバーにあれば上書きされることを理解しました。</span>
+              </label>
+              <button type="submit">ファイルを配置する</button>
+            </form>
+          </div>
+          {% endif %}
 
-              {% if r.runtime_state %}
-              <div class="small muted" style="margin-top:6px;">稼働: {{ r.runtime_state }}{% if r.service_state
-                %}（service: {{ r.service_state }}）{% endif %}</div>
-              {% endif %}
-            </td>
-
-            <td>
-              {% if r.last_upload %}
-              <div class="small">{{ r.last_upload }}</div>
-              <div class="small muted">{{ r.last_upload_at }}</div>
-              {% if r.report_exists %}
-              <div class="small" style="margin-top:6px;">
-                <a class="btnlink" href="{{ url_prefix }}/report/{{ r.id }}" target="_blank">チェックレポート</a>
-              </div>
-              {% endif %}
-              {% if r.status in ("done", "public", "stopped") and r.request_kind in ("flask", "streamlit", "spring") %}
-              <div class="small" style="margin-top:6px;">
-                <a class="btnlink" href="{{ url_prefix }}/logs/{{ r.id }}" target="_blank">ログを見る</a>
-              </div>
-              {% endif %}
-              {% else %}
-              <div class="small muted">未アップロード</div>
-              {% endif %}
-
-              {% if r.status in ("done", "public", "stopped") and r.request_kind in ("static", "flask", "streamlit", "spring") %}
-
-              <form id="uploadForm{{ r.id }}" method="post" action="{{ url_for('students_upload') }}"
-                enctype="multipart/form-data">
-                <input type="hidden" name="request_id" value="{{ r.id }}">
-
-                <label class="small muted" style="margin-top:8px;">デプロイ前チェック（学習用途）</label>
-                <select name="deploy_check">
-                  <option value="on" selected>ON（問題があればブロック）</option>
-                  <option value="off">OFF（そのままデプロイ）</option>
-                </select>
-
-                {% if r.request_kind == 'spring' %}
-                <div class="drop-zone" id="dz{{ r.id }}-sp" data-rid="{{ r.id }}-sp">
-                  <input type="file" name="file" accept=".zip" required id="fi{{ r.id }}-sp">
-                  <div class="dz-label">📂 ここにファイルをドロップ、またはクリックして選択</div>
-                  <div class="dz-name" id="fn{{ r.id }}-sp"><span class="muted">（.zip）</span></div>
-                </div>
-                {% elif r.request_kind in ('flask', 'streamlit') %}
-                <div class="drop-zone" id="dz{{ r.id }}-fl" data-rid="{{ r.id }}-fl">
-                  <input type="file" name="file"
-                    accept=".zip,.html,.htm,.css,.js,.json,.png,.jpg,.jpeg,.gif,.svg,.webp,.ico,.txt" required id="fi{{ r.id }}-fl">
-                  <div class="dz-label">📂 ここにファイルをドロップ、またはクリックして選択</div>
-                  <div class="dz-name" id="fn{{ r.id }}-fl"><span class="muted">（.zip 等）</span></div>
-                </div>
-                {% else %}
-                <div class="drop-zone" id="dz{{ r.id }}-st" data-rid="{{ r.id }}-st">
-                  <input type="file" name="file"
-                    accept=".zip,.html,.htm,.css,.js,.json,.png,.jpg,.jpeg,.gif,.svg,.webp,.ico,.txt" required id="fi{{ r.id }}-st">
-                  <div class="dz-label">📂 ここにファイルをドロップ、またはクリックして選択</div>
-                  <div class="dz-name" id="fn{{ r.id }}-st"><span class="muted">（.zip 等）</span></div>
-                </div>
-                {% endif %}
-
-                <div class="row" style="margin-top:10px;">
-                  <button type="submit" class="secondary">ファイルをアップロードして再デプロイ</button>
-                </div>
-              </form>
-
-              <form id="restartForm{{ r.id }}" method="post" action="{{ url_for('students_restart') }}">
-                <input type="hidden" name="request_id" value="{{ r.id }}">
-                <div class="row" style="margin-top:10px;">
-                  <button type="submit">再デプロイ（アップロード不要）</button>
-                </div>
-              </form>
-
-              {% endif %}
-
-              {% if r.status in ("done", "public", "stopped") and r.request_kind in ("flask", "streamlit", "spring") %}
-              <details style="margin-top:14px; border-top:1px dashed #cbd5e1; padding-top:10px;">
-                <summary class="small" style="cursor:pointer; font-weight:700; color:#b45309;">
-                  ⚠ 個別ファイルの配置（.env など）
-                </summary>
-                <div class="small muted" style="margin:8px 0;">
-                  通常のアップロード（デプロイ）とは別の機能です。デプロイ前チェックは通しません。<br>
-                  app.py / requirements.txt など、デプロイ管理下のファイルはここでは上書きできません。<br>
-                  zip / jar もここでは配置できません（通常のアップロードをご利用ください）。<br>
-                  配置後、反映するには下の「再デプロイ（アップロード不要）」を押してください。
-                </div>
-                <form method="post" action="{{ url_for('students_upload_extra') }}" enctype="multipart/form-data"
-                  onsubmit="return confirm('通常のデプロイチェックを通さずに、選んだファイルをそのままサーバーへ配置します。内容を理解した上で実行しますか？');">
-                  <input type="hidden" name="request_id" value="{{ r.id }}">
-
-                  <div class="drop-zone" id="dz{{ r.id }}-env" data-rid="{{ r.id }}-env">
-                    <input type="file" name="file" required id="fi{{ r.id }}-env">
-                    <div class="dz-label">📂 ここにファイルをドロップ、またはクリックして選択（例: .env）</div>
-                    <div class="dz-name" id="fn{{ r.id }}-env"><span class="muted">（zip / jar は不可）</span></div>
-                  </div>
-
-                  <label class="small" style="display:flex; align-items:flex-start; gap:6px; margin-top:8px;">
-                    <input type="checkbox" name="confirm_understood" value="on" required>
-                    内容を理解した上で、このファイルをサーバーに直接配置します。
-                  </label>
-
-                  <div class="row" style="margin-top:10px;">
-                    <button type="submit" class="secondary">ファイルを配置する</button>
-                  </div>
-                </form>
-              </details>
-              {% endif %}
-
-              {% if r.request_kind in ("flask", "streamlit", "spring") and r.status in ("done", "public") %}
-              <form method="post" action="{{ url_for('students_stop') }}">
-                <input type="hidden" name="request_id" value="{{ r.id }}">
-                <div class="row" style="margin-top:10px;">
-                  <button type="submit" class="danger" onclick="return confirm('このアプリのデプロイを中止（停止）します。よろしいですか？');">
-                    デプロイ中止（停止）
-                  </button>
-                </div>
-              </form>
-              {% endif %}
-
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+          {% if runs and r.status in ("done", "public") %}
+          <div class="op">
+            <h4>デプロイ中止（停止）</h4>
+            <p>アプリを止めて、開けないようにします。ファイルは消えません。「再デプロイ」で元に戻せます。</p>
+            <form method="post" action="{{ url_for('students_stop') }}" data-busy="「{{ r.app_name }}」を停止しています"
+              data-confirm="「{{ r.app_name }}」を停止します。よろしいですか？">
+              <input type="hidden" name="request_id" value="{{ r.id }}">
+              <button type="submit" class="danger">停止する</button>
+            </form>
+          </div>
+          {% endif %}
+        </div>
+      </details>
+      </div>
       {% endif %}
+    </article>
+    {% endfor %}
+
+    {% if reqs %}
+    <p class="sub">申請の取り消しや、アプリの削除が必要なときは、講師に連絡してください。</p>
+    {% endif %}
+  </main>
+
+  <div class="busy" id="busy" role="alert" hidden>
+    <div>
+      <h2 id="busyText"></h2>
+      <p>2〜3分かかることがあります。このページを閉じずに待ってください。</p>
+      <p>経過: <span id="busySec">0</span>秒</p>
     </div>
   </div>
 
   <script>
-    const kind = document.getElementById('kind');
-    const flaskBox = document.getElementById('flaskBox');
-    const springBox = document.getElementById('springBox');
+    // エラーの後に画面を更新（F5）しても、同じ操作が繰り返されないように URL を戻す
+    {% if request.method == "POST" %}history.replaceState(null, "", "{{ url_for('students_dashboard') }}");{% endif %}
 
-    function sync() {
-      const v = kind.value;
-      flaskBox.style.display = (v === 'flask' || v === 'streamlit') ? 'block' : 'none';
-      springBox.style.display = (v === 'spring') ? 'block' : 'none';
+    // 結果の文が見える所まで動かす
+    document.querySelector(".app .flash")?.closest(".app").scrollIntoView();
+
+    // 新規申請: 選んだ種別に合うバージョンの欄だけを出す
+    const kinds = document.querySelectorAll("[name=request_kind]");
+    function showVersion() {
+      const kind = document.querySelector("[name=request_kind]:checked")?.value;
+      document.getElementById("pythonBox").hidden = kind !== "flask" && kind !== "streamlit";
+      document.getElementById("javaBox").hidden = kind !== "spring";
     }
-    kind.addEventListener('change', sync);
-    sync();
+    kinds.forEach(k => k.addEventListener("change", showVersion));
+    showVersion();
 
-    // ドラッグ＆ドロップ（申請一覧の各フォーム）
-    document.querySelectorAll('.drop-zone').forEach(zone => {
-      const rid = zone.dataset.rid;
-      const input = document.getElementById('fi' + rid);
-      const label = document.getElementById('fn' + rid);
+    // ファイルの選択とドロップ。違う種類のファイルは、送る前にここで止める
+    const MAX_MB = {{ config.MAX_UPLOAD_BYTES // 1024 // 1024 }};
+    document.querySelectorAll(".drop").forEach(zone => {
+      const input = zone.querySelector("input");
+      const picked = zone.querySelector(".picked");
 
-      function showName(file) {
-        label.innerHTML = file ? '✅ ' + file.name : '';
+      function check() {
+        const file = input.files[0];
+        if (!file) { picked.textContent = ""; return; }
+        const name = file.name.toLowerCase();
+        let error = "";
+        const exts = zone.dataset.ext ? zone.dataset.ext.split(" ") : [];
+        if (exts.length && !exts.some(e => name.endsWith(e))) error = `${exts[0]} ファイルを選んでください（選んだもの: ${file.name}）`;
+        if ((zone.dataset.deny || "").split(" ").some(e => e && name.endsWith(e))) error = "zip と jar は、「ファイルを提出する」から送ってください";
+        if (file.size > MAX_MB * 1024 * 1024) error = `ファイルが大きすぎます（${MAX_MB}MB まで）`;
+        if (error) input.value = "";
+        picked.className = "picked " + (error ? "bad" : "ok");
+        picked.textContent = error || `選んだファイル: ${file.name}`;
       }
-
-      input.addEventListener('change', () => showName(input.files[0]));
-
-      ['dragenter', 'dragover'].forEach(ev => {
-        zone.addEventListener(ev, e => { e.preventDefault(); zone.classList.add('drag-over'); });
-      });
-      ['dragleave', 'drop'].forEach(ev => {
-        zone.addEventListener(ev, () => zone.classList.remove('drag-over'));
-      });
-
-      zone.addEventListener('drop', e => {
+      input.addEventListener("change", check);
+      zone.addEventListener("recheck", check);
+      zone.addEventListener("dragover", () => zone.classList.add("over"));
+      ["dragleave", "drop"].forEach(ev => zone.addEventListener(ev, () => zone.classList.remove("over")));
+      zone.addEventListener("drop", e => {
         e.preventDefault();
-        const file = e.dataTransfer.files[0];
-        if (!file) return;
+        if (!e.dataTransfer.files.length) return;
         const dt = new DataTransfer();
-        dt.items.add(file);
+        dt.items.add(e.dataTransfer.files[0]);
         input.files = dt.files;
-        showName(file);
+        check();
       });
+    });
+    // 枠の外に落としたとき、ブラウザーがそのファイルを開いてしまうのを防ぐ
+    ["dragover", "drop"].forEach(ev => window.addEventListener(ev, e => e.preventDefault()));
+
+    // デプロイ前チェックの ON・OFF を見出しに出す。
+    // Flask は、OFF のときだけ単体のファイル（.html など）も選べる
+    document.querySelectorAll("[name=deploy_check]").forEach(box => {
+      box.addEventListener("change", () => {
+        box.closest("details").querySelector(".chk").textContent = box.checked ? "OFF" : "ON";
+        const zone = box.form.querySelector(".drop");
+        zone.dataset.ext = box.checked ? zone.dataset.extOff : zone.dataset.extOn;
+        zone.querySelector("input").accept = zone.dataset.ext.replaceAll(" ", ",");
+        zone.dispatchEvent(new Event("recheck"));
+      });
+    });
+
+    // 送信中の表示。二重に押せないようにする
+    const busy = document.getElementById("busy");
+    let timer;
+    document.querySelectorAll("form[data-busy]").forEach(form => {
+      form.addEventListener("submit", e => {
+        if (form.dataset.confirm && !confirm(form.dataset.confirm)) { e.preventDefault(); return; }
+        document.getElementById("busyText").textContent = form.dataset.busy;
+        busy.hidden = false;
+        document.querySelectorAll("button").forEach(b => b.disabled = true);
+        const start = Date.now();
+        timer = setInterval(() => document.getElementById("busySec").textContent = Math.floor((Date.now() - start) / 1000), 1000);
+      });
+    });
+    // 「戻る」で戻ってきたときに、送信中の表示を残さない
+    window.addEventListener("pageshow", e => {
+      if (!e.persisted) return;
+      clearInterval(timer);
+      busy.hidden = true;
+      document.querySelectorAll("button").forEach(b => b.disabled = false);
     });
   </script>
 </body>
