@@ -18,7 +18,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
-from flask import Flask, flash, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, flash, redirect, render_template, request, session, url_for
 
 # --- local imports (same dir) ---
 BASE_DIR = Path(__file__).resolve().parent
@@ -881,9 +881,9 @@ def _ensure_service_active(service_name: str) -> None:
 
 
 def _mark_stopped_on_fail(term: str, student_id: str, row, request_id: int, reason: str) -> None:
-    # Flask / Spring は systemd を止めてから DB を停止状態にする（失敗しても続行）
+    # Flask / Streamlit / Spring は systemd を止めてから DB を停止状態にする（失敗しても続行）
     try:
-        if getattr(row, "request_kind", "") in ("flask", "spring"):
+        if getattr(row, "request_kind", "") in ("flask", "streamlit", "spring"):
             service_name, _ = _service_and_appdir(term, student_id, row.app_name, row.request_kind)
             _stop_service_quiet(service_name)
     except Exception:
@@ -939,7 +939,10 @@ def students_report(request_id: int):
     report = _report_path(student_id, request_id)
     if not report.exists():
         return _render_with_msg("チェックレポートはありません（チェックOFF、または問題なし）。", student_id)
-    return send_file(report, mimetype="text/html", as_attachment=False)
+    # 「ログを見る」と同じ「ダッシュボードに戻る」を足す（前に作ったレポートにも出るように、表示のときに入れる）
+    html = report.read_text(encoding="utf-8", errors="replace")
+    back = f'<p style="margin:0 0 14px;font-size:16px;"><a href="{URL_PREFIX}/" style="color:#2563eb;">&laquo; ダッシュボードに戻る</a></p>'
+    return html.replace('<div class="page">', '<div class="page">\n    ' + back, 1)
 
 
 def _tail_file(path: Path, max_bytes: int = 50_000) -> str:
