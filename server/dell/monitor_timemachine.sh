@@ -1,11 +1,11 @@
 #!/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # =============================================================
-# Time Machine 用 HDD のマウント監視
-# 設置場所: Mac mini（backup-server-new）/home/ksk/scripts/monitor_timemachine.sh（700）
+# Time Machine 用 SSD のマウント監視
+# 設置場所: バックアップサーバー（backup-server-new）/home/ksk/scripts/monitor_timemachine.sh（700）
 # 実行: ksk の cron から5分おき
 # 判定: 次のどれかに当てはまれば NG。2回連続（10分）で NG なら LINE（講師通知）へ通知。
-#       1) /mnt/timemachine に期待した UUID の HDD がマウントされていない
+#       1) /mnt/timemachine に期待した UUID の SSD がマウントされていない
 #       2) マウントの元のデバイスが存在しない（USB 切断後に名前だけ残った古いマウント）
 #       3) 中を読めない（I/O エラーなど）
 #       通知に失敗したら DOWN_SILENT として記録し、次回に再送する。復旧の通知も同じ。
@@ -18,8 +18,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # -------- 設定 --------
 MOUNT="${MONITOR_TM_MOUNT:-/mnt/timemachine}"
-EXPECTED_UUID="3c9e80e4-b136-4810-ad20-cb2332df26f6"
-TARGET_NAME="Time Machine 用HDD（${MOUNT}）"
+EXPECTED_UUID="3a8e1fee-ebd2-4262-b3a0-64241609aa81"
+TARGET_NAME="Time Machine 用SSD（${MOUNT}）"
 . /home/ksk/.config/monitor/line.env || exit 1
 . /usr/local/lib/notify/notify.sh || exit 1
 STATE="${MONITOR_TM_STATE:-/var/tmp/monitor_timemachine}"
@@ -107,7 +107,7 @@ if send_line "
 対象: ${TARGET_NAME}
 ステータス: ❌ ${REASON}（${FAILS}回連続）
 確認時刻: ${CURRENT_TIME}
-影響: Mac mini の Time Machine が書き込めない
+影響: Mac の Time Machine が書き込めない
 対処: umount → fsck.ext4 -n → mount → smbd 再起動（台帳05）"; then
     echo "DOWN" > "${STATUS_FILE}"
     echo "${CURRENT_TIME} [DOWN] ${TARGET_NAME} ${REASON} 通知済み（${NOTIFY_PATH}）"

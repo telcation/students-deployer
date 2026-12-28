@@ -1,0 +1,13 @@
+[Unit]
+Description=Morning check (read only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/morning_check.sh
+StateDirectory=morning-check
+StateDirectoryMode=0700
+ProtectSystem=strict
+PrivateTmp=yes
+TimeoutStartSec=1h

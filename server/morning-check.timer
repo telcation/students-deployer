@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the morning check at 07:20
+
+[Timer]
+OnCalendar=*-*-* 07:20:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
