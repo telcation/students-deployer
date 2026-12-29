@@ -1,19 +1,19 @@
-﻿# hosts-switch.ps1（Windows の hosts で、telcation.f5.si を Dell か HP に向ける。管理者の PowerShell で実行）
+﻿# hosts-switch.ps1（Windows の hosts で、telcation.f5.si をバックアップサーバーか本番サーバーに向ける。管理者の PowerShell で実行）
 #
 # 使い方:
-#   .\hosts-switch.ps1 -To Dell    昇格したとき（192.168.3.201）
-#   .\hosts-switch.ps1 -To HP      切り戻したとき（192.168.3.200）
+#   .\hosts-switch.ps1 -To backup    昇格したとき（192.168.3.201）
+#   .\hosts-switch.ps1 -To prod      切り戻したとき（192.168.3.200）
 #   .\hosts-switch.ps1 -Show       いまの向き先を見るだけ
 #
-# Windows は hosts で telcation.f5.si を LAN の HP に向けている（もとから 22 行目）。
-# 昇格したら、ここも Dell に向けないと、Windows からは止まった HP を見に行ってしまう。
+# Windows は hosts で telcation.f5.si を LAN の本番サーバーに向けている（もとから 22 行目）。
+# 昇格したら、ここもバックアップサーバーに向けないと、Windows からは止まった本番サーバーを見に行ってしまう。
 param(
-    [ValidateSet("Dell", "HP")][string]$To,
+    [ValidateSet("backup", "prod")][string]$To,
     [switch]$Show
 )
 $H = "C:\Windows\System32\drivers\etc\hosts"
 $Name = "telcation.f5.si"
-$IP = @{ Dell = "192.168.3.201"; HP = "192.168.3.200" }
+$IP = @{ backup = "192.168.3.201"; prod = "192.168.3.200" }
 
 function Show-Current {
     Select-String -Path $H -Pattern "\s$([regex]::Escape($Name))(\s|$)" | ForEach-Object { "hosts {0}: {1}" -f $_.LineNumber, $_.Line }

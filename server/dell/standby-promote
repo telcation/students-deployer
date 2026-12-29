@@ -1,5 +1,5 @@
 #!/bin/bash
-# standby-promote（ウォームスタンバイの機械を本番にする。Dell で root として実行）
+# standby-promote（ウォームスタンバイの機械を本番にする。バックアップサーバーで root として実行）
 #
 # 使い方:
 #   sudo standby-promote --check     試す・月1回の確認（LINE はダミー、ufw は開けない。比べたら止めて消す）
@@ -9,21 +9,21 @@
 #   LINE_DUMMY=1 を --promote に付けると、LINE を --check と同じダミーにする（ルーターを変えずに LAN の中だけで
 #     本番の形を試すとき。目録を作る前にダミーにするので、切り戻しで見張る場所の変化にはならない）
 #   KEEP_MANIFEST=1 を --check に付けると、待機に戻す前に目録を /var/tmp/standby_manifest.check.jsonl（root 600）に残す
-#     （HP で standby-import --verify-base と同じ比べ方をして、戻し方の違いを確かめるため。使い終わったら消す）
+#     （本番サーバーで standby-import --verify-base と同じ比べ方をして、戻し方の違いを確かめるため。使い終わったら消す）
 #
-# 変えられる値（ふだんは付けない。Dell 以外の機械で使うとき）:
+# 変えられる値（ふだんは付けない。バックアップサーバー以外の機械で使うとき）:
 #   SRC=      平文と暗号化のバックアップの置き場所（既定 /home/ksk/backups/telcation）
 #   STATE=    世代とマニフェストの置き場所（既定 /home/ksk/backup-state）
 #   KEY=      復号の鍵のファイル（付けたときは USB を探さない）
 #   KEY_UUID= 予備の鍵の USB の UUID（既定 6E92-FA8E）
-#   NOLOCK=1  バックアップのロックを取らない（Dell 以外の機械）
+#   NOLOCK=1  バックアップのロックを取らない（バックアップサーバー以外の機械）
 #
 # 戻すもの（2026-12-12 の昇格試験で決めた一覧）:
 #   平文の5フォルダー、Tomcat・DB・秘密、nginx、letsencrypt、/etc/students-deployer、
-#   sudoers（appuser-helpers・tools）、sd-helper、自作と受講者のアプリのユニット
+#   sudoers と自作のアプリのユニット（/etc/standby-apps.conf にあるもの）、sd-helper、受講者のアプリのユニット
 # 戻さないもの: ssh のホスト鍵と sshd の設定、ufw の規則、backup-helper・デプロイの門番・runtime_update.sh、
-#   appuser の .ssh・.config・バックアップと監視のスクリプト、logrotate（どれも HP の役目）
-# 起動するもの: HP で自動起動になっていたもの（server_config の multi-user.target.wants にあるもの）だけ
+#   appuser の .ssh・.config・バックアップと監視のスクリプト、logrotate（どれも本番サーバーの役目）
+# 起動するもの: 本番サーバーで自動起動になっていたもの（server_config の multi-user.target.wants にあるもの）だけ
 # 目録: 起動の直前に、5つのフォルダーと見張る場所の目録（standby-manifest）を /var/tmp/standby_manifest.jsonl に作る。
 #   切り戻し（standby-export・standby-import）は、これと比べて作られた・変わった・消えたものを割り出す
 # swap: 復号の前に swapoff し（平文が swap に出ないように）、復号したものを消した後に swapon する
@@ -48,9 +48,7 @@ MAN=/var/tmp/standby_manifest.jsonl
 MODEFILE=/var/tmp/standby_mode     # promote か check（/etc/cron.d/standby-proxy が promote のときだけ写しを作る）
 SWAPMARK=/var/tmp/standby_swapoff
 SBM="${SBM:-/usr/local/sbin/standby-manifest}"
-HP_TOMCAT_ID=984
 APPUSER_ID=1001
-FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
 ARCH="server_config database_backup secrets tomcat_backup"
 E0=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 DRY="${DRY:-}"
@@ -75,6 +73,12 @@ swap_back() {  # 復号したものを消した後に呼ぶ
   [ -e "$SWAPMARK" ] || return 0
   if swapon -a; then rm -f "$SWAPMARK"; log "swap を戻した（swapon -a）"; else log "注意: swapon -a に失敗（手作業で swapon -a）"; fi
 }
+
+# 自作のアプリの一覧（/etc/standby-apps.conf。読むのは standby-manifest だけ）
+[ -x "$SBM" ] || die "$SBM がない（リポジトリの server/standby-manifest を置く）"
+FIXED=$("$SBM" apps | xargs) && [ -n "$FIXED" ] || die "自作のアプリの一覧を読めない（/etc/standby-apps.conf）"
+SUDOERS=$("$SBM" sudoers | xargs)
+URLS=$("$SBM" urls | xargs)
 
 app_units() {  # いま /etc/systemd/system にある受講者のアプリのユニット
   ls /etc/systemd/system 2>/dev/null | grep -E '^(flask|streamlit|spring)_.*\.service$' || true
@@ -129,11 +133,10 @@ for d in srv_students students_deployer www srv_flask apps; do [ -d "$SRC/$d" ] 
 for a in $ARCH; do [ -s "$SRC/$a/$a.tar.gz.age" ] || die "$SRC/$a/$a.tar.gz.age がない"; done
 n=$(systemctl list-units 'flask_*' 'streamlit_*' 'spring_*' --state=active --no-legend 2>/dev/null | wc -l)
 [ "$n" = 0 ] || die "受講者のアプリがすでに $n 件動いている（--cleanup してから）"
-[ -x "$SBM" ] || die "$SBM がない（リポジトリの server/standby-manifest を置く）"
 if [ -z "${NOLOCK:-}" ]; then
   exec 8< "$LOGDIR/backup_transaction.lock" || die "バックアップのロックのファイルが開けない"
   flock -n 8 || die "バックアップか Google Drive への保存の最中（終わってから）"
-  log "バックアップのロックを取った（終わるまで、HP からのバックアップは受け付けない）"
+  log "バックアップのロックを取った（終わるまで、本番サーバーからのバックアップは受け付けない）"
 fi
 
 # ---------------------------------------------------------------- 鍵
@@ -141,7 +144,7 @@ step "復号の鍵"
 UMOUNT=""
 if [ -z "$KEY" ]; then
   dev=$(blkid -U "$KEY_UUID" 2>/dev/null || true)
-  [ -n "$dev" ] || die "予備の鍵の USB（UUID $KEY_UUID）が見つからない。Dell 本体の USB に挿してから、もう一度"
+  [ -n "$dev" ] || die "予備の鍵の USB（UUID $KEY_UUID）が見つからない。バックアップサーバー本体の USB に挿してから、もう一度"
   log "USB: $dev"
   if ! findmnt -n "$KEYMNT" >/dev/null 2>&1; then
     run mkdir -p -m 700 "$KEYMNT"
@@ -192,7 +195,7 @@ for p in srv_students:/srv/students srv_flask:/srv/flask www:/var/www students_d
   fi
 done
 run chown root:root /var/www
-[ -e /var/www/html/index.nginx-debian.html ] || [ -n "$DRY" ] && run chown root:root /var/www/html/index.nginx-debian.html  # HP では root の持ち物（12/15 に確認）
+[ -e /var/www/html/index.nginx-debian.html ] || [ -n "$DRY" ] && run chown root:root /var/www/html/index.nginx-debian.html  # 本番サーバーでは root の持ち物（12/15 に確認）
 
 # ---------------------------------------------------------------- Tomcat・DB・秘密
 step "Tomcat・DB・秘密"
@@ -202,10 +205,18 @@ run tar -xzpf "$WORK/tomcat_backup.tar.gz" -C / --no-overwrite-dir
 run tar -xzpf "$WORK/database_backup.tar.gz" -C / --strip-components=1 --no-overwrite-dir
 run tar -xzpf "$WORK/secrets.tar.gz" -C / --no-overwrite-dir
 TT="/var/lib/tomcat10 /home/appuser/Jewelry-Production-Management /home/appuser/war_build"
+# Tomcat のアーカイブの持ち主は番号だけ。本番サーバーの tomcat の番号は入れ直すと変わる（984 → 2026-12-19 から 988）ので、
+# 決め打ちにせず、同じ世代の server_config の passwd・group から読む
 if [ -z "$DRY" ]; then
-  find $TT -xdev -uid "$HP_TOMCAT_ID" -exec chown -h tomcat {} + 2>/dev/null
-  find $TT -xdev -gid "$HP_TOMCAT_ID" -exec chgrp -h tomcat {} + 2>/dev/null
-else log "+ $TT の UID・GID $HP_TOMCAT_ID を tomcat に付け替える"; fi
+  TU=$(tar -xzOf "$WORK/server_config.tar.gz" etc/passwd | awk -F: '$1=="tomcat"{print $3}')
+  TG=$(tar -xzOf "$WORK/server_config.tar.gz" etc/group | awk -F: '$1=="tomcat"{print $3}')
+  [[ "$TU" =~ ^[0-9]+$ && "$TG" =~ ^[0-9]+$ ]] || die "本番サーバーの tomcat の番号を server_config から読めない（$TU:$TG）"
+  log "本番サーバーの tomcat の番号: $TU:$TG（この機械は $(id -u tomcat):$(id -g tomcat)）"
+fi
+if [ -z "$DRY" ]; then
+  find $TT -xdev -uid "$TU" -exec chown -h tomcat {} + 2>/dev/null
+  find $TT -xdev -gid "$TG" -exec chgrp -h tomcat {} + 2>/dev/null
+else log "+ $TT の、本番サーバーの tomcat の番号のものを、この機械の tomcat に付け替える"; fi
 if [ -e /var/lib/tomcat10/data/jewelry_db.mv.db ] || [ -n "$DRY" ]; then
   run chown tomcat:tomcat /var/lib/tomcat10/data /var/lib/tomcat10/data/jewelry_db.mv.db
   run chmod 755 /var/lib/tomcat10/data
@@ -216,7 +227,7 @@ run ln -sfn ../../cache/tomcat10 /var/lib/tomcat10/work
 if [ -z "$DRY" ]; then
   log "持ち主の内訳: $(find $TT -xdev -printf '%u:%g\n' | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
   nu=$(find $TT -xdev \( -nouser -o -nogroup \) | wc -l); [ "$nu" = 0 ] || die "番号だけの持ち主が $nu 件ある"
-  res=$(tar -tzf "$WORK/database_backup.tar.gz" | grep -E '^sqlite/.*\.(db|sqlite)$' | sed 's#^sqlite##' | while read -r q; do printf '%s %s\n' "$(sqlite3 -readonly "$q" 'PRAGMA integrity_check;' 2>&1 | head -1)" "$q"; done)
+  res=$(tar -tzf "$WORK/database_backup.tar.gz" | grep -E '^sqlite/.*\.(db|sqlite|sqlite3)$' | sed 's#^sqlite##' | while read -r q; do printf '%s %s\n' "$(sqlite3 -readonly "$q" 'PRAGMA integrity_check;' 2>&1 | head -1)" "$q"; done)
   okc=$(grep -c '^ok ' <<< "$res"); all=$(grep -c . <<< "$res")
   log "SQLite: $okc / $all 件 ok"
   [ "$okc" = "$all" ] || { grep -v '^ok ' <<< "$res" | while read -r l; do log "  $l"; done; die "SQLite に ok 以外がある"; }
@@ -232,13 +243,29 @@ run rm -rf /etc/nginx /etc/letsencrypt /etc/students-deployer
 run cp -a "$CFG/etc/nginx" /etc/nginx
 run cp -a "$CFG/etc/letsencrypt" /etc/letsencrypt
 run cp -a "$CFG/etc/students-deployer" /etc/students-deployer
-run cp -a "$CFG/etc/sudoers.d/appuser-helpers" "$CFG/etc/sudoers.d/tools" /etc/sudoers.d/
+if [ -z "$DRY" ] && [ -e "$CFG/etc/standby-apps.conf" ] && ! cmp -s "$CFG/etc/standby-apps.conf" /etc/standby-apps.conf; then
+  log "要確認: 自作のアプリの一覧（/etc/standby-apps.conf）が、本番サーバーのバックアップのものと違う（この機械のものを使う）"
+fi
+for f in $SUDOERS; do
+  if [ -n "$DRY" ] || [ -e "$CFG/etc/sudoers.d/$f" ]; then run cp -a "$CFG/etc/sudoers.d/$f" /etc/sudoers.d/
+  else log "要確認: 一覧にある sudoers の $f がバックアップにない"; fi
+done
 [ -n "$DRY" ] || visudo -c >/dev/null || die "sudoers の検査に失敗"
 run cp -a "$CFG/usr/local/sbin/sd-helper" /usr/local/sbin/
 if [ -z "$DRY" ]; then
   find /etc/systemd/system -maxdepth 1 -regextype egrep -regex '.*/(flask|streamlit|spring)_.*' -exec rm -rf {} +
-  ( cd "$CFG/etc/systemd/system" && cp -a teacher.service students.service students_admin.service community_app.service tools.service tools.service.d reactive-chat.service polling-chat.service flask_* streamlit_* spring_* /etc/systemd/system/ ) || die "ユニットを戻せない"
-else log "+ 受講者のアプリのユニットを消して、server_config のものと自作の7つを /etc/systemd/system に写す"; fi
+  ( cd "$CFG/etc/systemd/system" && cp -a flask_* streamlit_* spring_* /etc/systemd/system/ ) || die "ユニットを戻せない"
+  for f in $FIXED; do  # drop-in（.service.d）があれば一緒に戻す
+    if [ ! -e "$CFG/etc/systemd/system/$f.service" ]; then log "要確認: 一覧にある $f.service がバックアップにない（起動しない）"; continue; fi
+    rm -rf "/etc/systemd/system/$f.service.d"
+    cp -a "$CFG/etc/systemd/system/$f.service" /etc/systemd/system/ || die "$f.service を戻せない"
+    [ ! -d "$CFG/etc/systemd/system/$f.service.d" ] || cp -a "$CFG/etc/systemd/system/$f.service.d" /etc/systemd/system/ || die "$f.service.d を戻せない"
+  done
+  # 一覧に書き忘れた自作のアプリ（appuser で動くユニット）を知らせる
+  for f in $(cd "$CFG/etc/systemd/system" && grep -lE '^User=appuser' -- *.service 2>/dev/null | grep -vE '^(flask|streamlit|spring)_'); do
+    case " $FIXED " in *" ${f%.service} "*) ;; *) log "要確認: $f は自作のアプリの一覧（/etc/standby-apps.conf）にないので、戻さず起動もしない" ;; esac
+  done
+else log "+ 受講者のアプリのユニットを消して、server_config のものと自作のアプリを /etc/systemd/system に写す"; fi
 run systemctl daemon-reload
 [ -n "$DRY" ] || nginx -t >/dev/null 2>&1 || die "nginx の検査に失敗"
 log "受講者のアプリのユニット: $(ls "$CFG/etc/systemd/system" 2>/dev/null | grep -cE '^(flask|streamlit|spring)_.*\.service$') 件"
@@ -262,14 +289,14 @@ else
 fi
 
 # ---------------------------------------------------------------- 起動
-step "HP で自動起動になっていたものを起動する"
+step "本番サーバーで自動起動になっていたものを起動する"
 W="$CFG/etc/systemd/system/multi-user.target.wants"
 [ -n "$DRY" ] && log "（DRY では server_config を展開していないので、起動する一覧は本番の動きのときに決まる）"
 START=""; SKIP=""
 for u in nginx.service tomcat10.service $(for f in $FIXED; do echo "$f.service"; done) $(ls "$CFG/etc/systemd/system" 2>/dev/null | grep -E '^(flask|streamlit|spring)_.*\.service$'); do
   if [ -e "$W/$u" ] || [ -L "$W/$u" ]; then START="$START $u"; else SKIP="$SKIP ${u%.service}"; fi
 done
-[ -n "$DRY" ] || log "起動しない（HP で止めてあった）:${SKIP:- なし}"
+[ -n "$DRY" ] || log "起動しない（本番サーバーで止めてあった）:${SKIP:- なし}"
 NG_START=""
 for u in $START; do
   if [ -n "$DRY" ]; then log "+ systemctl start $u"
@@ -289,7 +316,7 @@ if [ -z "$DRY" ]; then
     [ "$i" = "${WAIT_TRIES:-16}" ] && break
     log "まだ答えないアプリ $bad 件（${i}回目、15秒待つ）"; sleep 15
   done
-  for p in / /teacher/ /students/ /community/ /tools/ /reactive-chat/ /polling-chat/ /cloud/; do chk "$p"; done > "$OUT.main"
+  for p in $URLS; do chk "$p"; done > "$OUT.main"
   cat "$OUT.main" "$OUT.apps" > "$OUT"; rm -f "$OUT.apps" "$OUT.main"
   log "番号の内訳: $(awk '{print $1}' "$OUT" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')（一覧 $OUT）"
   grep -E '^(000|5[0-9][0-9]) ' "$OUT" | while read -r l; do log "要確認: $l"; done
@@ -309,7 +336,7 @@ if [ "$MODE" = "--promote" ]; then
   run ufw allow 80,443/tcp comment 'standby promoted'
   log "ここまで $(( $(date +%s) - T0 )) 秒"
   log ">>> 残りの手作業: (1) ルーターの転送 80・443 を 192.168.3.201 に（22 は変えない）"
-  log ">>>               (2) Windows で hosts の切り替え（管理者で hosts-switch.ps1 -To Dell）"
+  log ">>>               (2) Windows で hosts の切り替え（管理者で hosts-switch.ps1 -To backup）"
   log ">>>               (3) VPS の監視の [RECOVER] と、外から開けることを確かめる"
   exit 0
 fi

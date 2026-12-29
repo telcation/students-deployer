@@ -1,19 +1,19 @@
 #!/bin/bash
-# standby-export（切り戻しの1つめ。本番を務めた Dell で root として実行）
+# standby-export（切り戻しの1つめ。本番を務めたバックアップサーバーで root として実行）
 #
 # 使い方:
-#   sudo standby-export --manifest   止めずに、昇格したときの目録を写す（HP で standby-import --verify-base に使う）
-#   sudo standby-export --list       止めずに、HP に戻すものを数えるだけ（見張る場所が変わっていないかも見る）
+#   sudo standby-export --manifest   止めずに、昇格したときの目録を写す（本番サーバーで standby-import --verify-base に使う）
+#   sudo standby-export --list       止めずに、本番サーバーに戻すものを数えるだけ（見張る場所が変わっていないかも見る）
 #   sudo standby-export              本番のサービスを止めて、戻す束（tar）を作る
 #   sudo standby-export --snapshot   止めずに、代理運用中の写しの束を作り、Google Drive（restic、タグ standby-proxy）に送る。
 #                                    /etc/cron.d/standby-proxy が3時間ごとに動かす（--promote のときだけ）。切り戻しの直前にも手で1回。
-#                                    H2 は外す。束は standby-import でそのまま戻せる（Dell が壊れたとき、同じ世代から戻した HP に）
+#                                    H2 は外す。束は standby-import でそのまま戻せる（バックアップサーバーが壊れたとき、同じ世代から戻した本番サーバーに）
 #
 # standby-promote が起動の直前に作った目録（/var/tmp/standby_manifest.jsonl）といまを比べ、5つのフォルダーの中で
 # 作られた・変わった（SHA256 で比べる。mtime を保った書き換えも拾う）・消えた（改名の元も）ものを割り出す。
 # 束には、変わったものの tar（持ち主は番号のまま）・消すものの一覧・昇格したときと今の目録が入る。
 # 見張る場所（nginx の students.d・アプリのユニット・/etc/students-deployer・Tomcat）が変わっていたら止まる。
-# 次: 束を Windows を通して HP に送り、HP で sudo standby-import <束> <ハッシュ>
+# 次: 束を Windows を通して本番サーバーに送り、本番サーバーで sudo standby-import <束> <ハッシュ>
 set -uo pipefail
 
 MODE="${1:-}"
@@ -26,16 +26,15 @@ MAN=/var/tmp/standby_manifest.jsonl
 SBM="${SBM:-/usr/local/sbin/standby-manifest}"
 OWNER="${OWNER:-ksk:ksk}"
 DIRS="/srv/students /srv/flask /var/www /home/appuser/students_deployer /home/appuser/apps"
-FIXED="teacher students students_admin community_app tools reactive-chat polling-chat"
 mkdir -p "$LOGDIR"
 log() { printf '%s [export%s] %s\n' "$(date '+%F %T')" "${MODE:+ ${MODE#--}}" "$*" | tee -a "$LOG"; }
 die() {
   log "NG: $*"
   if [ "$MODE" = "--snapshot" ]; then  # 代理運用中の写しの失敗は LINE に知らせる（成功は送らない。成功した時刻は last_ok）
     ( . "${LINE_ENV:-/home/ksk/.config/monitor/line.env}" && . /usr/local/lib/notify/notify.sh \
-      && notify_send "【代理運用の写し 失敗】Dell $(date '+%m/%d %H:%M')
+      && notify_send "【代理運用の写し 失敗】バックアップサーバー $(date '+%m/%d %H:%M')
 $*
-（記録は $LOG。04「Dell で本番を代わりに動かす」の 5）" ) >/dev/null 2>&1 \
+（記録は $LOG。04「バックアップサーバーで本番を代わりに動かす」の 5）" ) >/dev/null 2>&1 \
       && log "失敗を LINE に知らせた" || log "失敗を LINE に知らせられなかった"
   fi
   exit 1
@@ -44,6 +43,7 @@ sbm() { "$SBM" "$@" 2>&1 | while IFS= read -r l; do log "  $l"; done; return "${
 
 [ -s "$MAN" ] || die "目録 $MAN がない（standby-promote --promote で本番にした機械ではない？）"
 [ -x "$SBM" ] || die "$SBM がない"
+FIXED=$("$SBM" apps | xargs) && [ -n "$FIXED" ] || die "自作のアプリの一覧を読めない（/etc/standby-apps.conf）"
 log "目録（昇格したとき）: $MAN（$(date -r "$MAN" '+%F %T')、ハッシュ $(sha256sum "$MAN" | cut -c1-16)…）"
 for d in $DIRS; do [ -d "$d" ] || die "$d がない"; done
 
@@ -53,8 +53,8 @@ if [ "$MODE" = "--manifest" ]; then
   H=$(sha256sum "$OUT" | cut -c1-64)
   log "写した: $OUT"
   log "ハッシュ: $H"
-  log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") home-admin:"
-  log ">>>      HP で  sudo standby-import --verify-base ~/$(basename "$OUT") $H"
+  log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") prod:"
+  log ">>>      本番サーバーで  sudo standby-import --verify-base ~/$(basename "$OUT") $H"
   exit 0
 fi
 
@@ -94,13 +94,13 @@ if [ "$MODE" = "--list" ]; then
   log "===== いまと昇格したときの目録を比べる（止めていない。動いている間の数なので、止めた後とは少し違う） ====="
   sbm diff "$MAN" "$WORK"; rc=$?
   [ "$rc" = 0 ] || die "このままでは戻せない（上の NG。終了コード $rc）"
-  log "（--list なので止めていない。HP の準備ができたら、オプションなしで実行する）"
+  log "（--list なので止めていない。本番サーバーの準備ができたら、オプションなしで実行する）"
   exit 0
 fi
 
 log "===== 止める前の確認（見張る場所が変わっていないか。止めてから気づくと、外から止まったままになる） ====="
 sbm diff "$MAN" "$WORK"; rc=$?
-[ "$rc" = 3 ] && die "見張る場所が変わっている。止めずに終わる（上の一覧を手作業で HP に反映する方法を決めてから）"
+[ "$rc" = 3 ] && die "見張る場所が変わっている。止めずに終わる（上の一覧を手作業で本番サーバーに反映する方法を決めてから）"
 [ "$rc" = 4 ] && die "自動では戻せない変化がある。止めずに終わる"
 [ "$rc" = 0 ] || die "比べられなかった（終了コード $rc）"
 rm -rf "$WORK"; WORK=$(mktemp -d /var/tmp/standby-export-work.XXXXXX)
@@ -128,7 +128,7 @@ log "checkpoint: $c 件（書きかけは残っていない）"
 
 log "===== 昇格したときの目録と比べる（SHA256。1〜2分） ====="
 sbm diff "$MAN" "$WORK"; rc=$?
-[ "$rc" = 0 ] || die "このままでは戻せない（終了コード $rc）。Dell の本番を再開するなら  sudo systemctl start nginx  と止めたアプリの start"
+[ "$rc" = 0 ] || die "このままでは戻せない（終了コード $rc）。バックアップサーバーの本番を再開するなら  sudo systemctl start nginx  と止めたアプリの start"
 
 log "===== 変わった SQLite の検査 ====="
 ng=0; k=0
@@ -157,6 +157,6 @@ chown "$OWNER" "$OUT"; chmod 600 "$OUT"
 H=$(sha256sum "$OUT" | cut -c1-64)
 log "束: $OUT（$(du -h "$OUT" | cut -f1)）"
 log "ハッシュ: $H"
-log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") home-admin:"
-log ">>>      HP で  sudo standby-import ~/$(basename "$OUT") $H"
-log ">>> この束には DB（受講者の情報）が入っている。戻し終わったら、Dell・Windows・HP の写しを消す"
+log ">>> 次: PowerShell で  scp -q backup:$OUT .  →  scp -q $(basename "$OUT") prod:"
+log ">>>      本番サーバーで  sudo standby-import ~/$(basename "$OUT") $H"
+log ">>> この束には DB（受講者の情報）が入っている。戻し終わったら、バックアップサーバー・Windows・本番サーバーの写しを消す"

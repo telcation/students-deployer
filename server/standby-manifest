@@ -1,8 +1,8 @@
 #!/usr/bin/python3
-# standby-manifest（ウォームスタンバイの切り戻しの共通の道具。Dell と HP の /usr/local/sbin に root 755 で置く）
+# standby-manifest（ウォームスタンバイの切り戻しの共通の道具。バックアップサーバーと本番サーバーの /usr/local/sbin に root 755 で置く）
 #
 # 本番のデータの「目録」（種類・パス・大きさ・持ち主・権限・SHA256）を作り、比べる。
-# standby-promote・standby-export（Dell）と standby-import（HP）から呼ぶ。人が直接使うことはふつうない。
+# standby-promote・standby-export（バックアップサーバー）と standby-import（本番サーバー）から呼ぶ。人が直接使うことはふつうない。
 #
 #   standby-manifest build OUT                 いまの状態の目録を OUT に書く
 #   standby-manifest diff BASE OUTDIR          BASE（昇格したときの目録）といまを比べ、OUTDIR に
@@ -20,20 +20,53 @@
 #   standby-manifest delete DELETED            deleted.jsonl のとおり消す（ファイル・リンクを先に、フォルダーは深い順に rmdir）
 #   standby-manifest undo-prepare AFFECTED DIR 上書き・削除の前の控え（DIR/undo.tar と、新しく作られる予定のパスの一覧）
 #   standby-manifest undo DIR                  控えに戻す（新しく作られたものを消し、undo.tar を展開）
+#   standby-manifest apps | urls | sudoers     自作のアプリの一覧（/etc/standby-apps.conf）から、ユニットの名前・HTTP で
+#                                              確かめる入口・戻す sudoers を1行に1つ出す（root でなくてよい）
 #
 # 対象：平文の5フォルダー（戻す場所）と、見張る場所（代理運用中に変わってはいけない場所。変わったら export は止まる）
 # 対象外（決めて外したもの）：__pycache__・*.pyc、SQLite の -wal・-shm・-journal、H2 の *.lock.db・*.trace.db、
 # SQLite は、バイトのハッシュ（h）に加えて中身のハッシュ（dh＝全行を書き出したもの）も記録し、中身で比べる
-#   （バックアップは .backup で写すので、中身が同じでもバイトが違う。2026-12-15 に HP で確認）、/home/appuser の H2（ecsite_db.mv.db・taskdb.mv.db。
+#   （バックアップは .backup で写すので、中身が同じでもバイトが違う。2026-12-15 に本番サーバーで確認）、/home/appuser の H2（ecsite_db.mv.db・taskdb.mv.db。
 #   2026-12-14 に「保存もバックアップもしない」と決めた。ec-site は受講者のアプリで重要度が低く、TaskList はテキストのサンプル）
-import hashlib, json, os, stat, subprocess, sys, tarfile, time
+import hashlib, json, os, re, stat, subprocess, sys, tarfile, time
 
 DATA = ["/srv/students", "/srv/flask", "/var/www", "/home/appuser/students_deployer", "/home/appuser/apps"]
 WATCH = ["/etc/nginx/students.d", "/etc/students-deployer", "/var/lib/tomcat10/webapps",
          "/var/lib/tomcat10/data", "/etc/systemd/system"]
-FIXED = ["teacher", "students", "students_admin", "community_app", "tools", "reactive-chat", "polling-chat"]
+APPS_CONF = os.environ.get("SBM_APPS", "/etc/standby-apps.conf")  # 自作のアプリの一覧（SBM_APPS は試験のときだけ使う）
+APPS = []   # (ユニット, 入口, sudoers)。main で load_apps が入れる
+FIXED = []  # ユニットの名前だけ
 UNIT_DIR = "/etc/systemd/system"
 PREFIX = os.environ.get("SBM_PREFIX", "")  # 試験のときだけ使う（実機では空）
+
+
+def load_apps():
+    """/etc/standby-apps.conf を読む。1行でもおかしければ止める（一部だけを使って抜けに気づかないのを防ぐ）"""
+    try:
+        with open(APPS_CONF, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        die("自作のアプリの一覧を読めない: %s（%s）" % (APPS_CONF, type(e).__name__))
+    for n, line in enumerate(lines, 1):
+        c = line.split("#", 1)[0].split()
+        if not c:
+            continue
+        if (len(c) != 3 or not re.fullmatch(r"[a-z][a-z0-9_-]*", c[0]) or c[0] in FIXED
+                or not re.fullmatch(r"-|/[a-z0-9_/-]*/", c[1]) or not re.fullmatch(r"-|[a-z][a-z0-9_-]*", c[2])):
+            die("%s の %d 行目が正しくない: %s" % (APPS_CONF, n, line))
+        APPS.append(tuple(c)); FIXED.append(c[0])
+    if not APPS:
+        die("%s に自作のアプリが1つもない" % APPS_CONF)
+
+
+def cmd_list(what):
+    if what == "apps":
+        out = FIXED
+    elif what == "urls":  # / はトップページ、/cloud/ は廃止した入口（410）
+        out = ["/"] + [a[1] for a in APPS if a[1] != "-"] + ["/cloud/"]
+    else:
+        out = list(dict.fromkeys(a[2] for a in APPS if a[2] != "-"))
+    print("\n".join(out))
 
 
 def real(p):
@@ -115,7 +148,7 @@ def scan():
         if not os.path.lexists(rr):
             continue
         e = entry(r)
-        if r == UNIT_DIR:  # ユニットのフォルダーは、アプリと自作の7つのユニットだけを見る
+        if r == UNIT_DIR:  # ユニットのフォルダーは、受講者のアプリと自作のアプリのユニットだけを見る
             for name in sorted(os.listdir(rr)):
                 if not unit_ok(name):
                     continue
@@ -152,7 +185,7 @@ def walk(top, out):
 def write_man(path, ents):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(json.dumps({"v": 1, "created": time.strftime("%F %T"), "data": DATA, "watch": WATCH}) + "\n")
+        f.write(json.dumps({"v": 1, "created": time.strftime("%F %T"), "data": DATA, "watch": WATCH, "apps": sorted(FIXED)}) + "\n")
         for p in sorted(ents):
             d = dict(ents[p]); d["p"] = p
             f.write(json.dumps(d, ensure_ascii=True) + "\n")
@@ -166,6 +199,9 @@ def read_man(path):
         head = json.loads(f.readline())
         if head.get("v") != 1:
             die("目録の形式が違う: " + path)
+        if "apps" in head and head["apps"] != sorted(FIXED):  # 2台の一覧が違うと、ユニットの比べ方がずれる
+            die("目録を作った機械と、自作のアプリの一覧（%s）が違う: %s" % (
+                APPS_CONF, " ".join(sorted(set(head["apps"]) ^ set(FIXED)))))
         for line in f:
             d = json.loads(line); p = d.pop("p"); ents[p] = d
     return ents
@@ -264,7 +300,7 @@ def cmd_diff(base_path, outdir):
     for l in bad[:20]:
         print("  " + l)
     if watch:
-        print("NG: 見張る場所が %d 件変わった（代理運用中にアプリの登録・削除・設定の変更をした？）。手作業で HP に反映する必要がある" % len(watch))
+        print("NG: 見張る場所が %d 件変わった（代理運用中にアプリの登録・削除・設定の変更をした？）。手作業で本番サーバーに反映する必要がある" % len(watch))
         sys.exit(3)
     if bad:
         print("NG: 自動では戻せない変化が %d 件ある" % len(bad))
@@ -345,7 +381,7 @@ def cmd_snapshot(base_path, outdir):
             os.unlink(tmp)
             e = dict(after[p]); e["h"] = h; e["s"] = size
             if "dh" in e:
-                e.pop("dh")  # 写しのバイトで比べる（取り出した後の HP は、この写しのバイトと同じになる）
+                e.pop("dh")  # 写しのバイトで比べる（取り出した後の本番サーバーは、この写しのバイトと同じになる）
             after[p] = e
     os.rmdir(tmpd)
     write_man(os.path.join(outdir, "after.jsonl"), after)
@@ -481,6 +517,9 @@ def cmd_undo(d):
 
 
 def main(a):
+    load_apps()
+    if len(a) == 1 and a[0] in ("apps", "urls", "sudoers"):
+        return cmd_list(a[0])
     if os.geteuid() != 0 and not PREFIX:
         die("root で実行してください", 2)
     try:
@@ -505,7 +544,7 @@ def main(a):
     except OSError as e:
         die("%s: %s" % (type(e).__name__, e))
     with open(__file__, encoding="utf-8") as f:
-        sys.stderr.write("".join(f.readlines()[1:20]))
+        sys.stderr.write("".join(f.readlines()[1:25]))
     sys.exit(2)
 
 
