@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 月次ランタイム更新（HP・Dell共通）
+# 月次ランタイム更新（本番サーバー・バックアップサーバー共通）
 #   - Python（deadsnakes）: 3.12以上の最新安定版が未導入なら導入（python3.X と python3.X-venv）
 #   - Java LTS（Adoptium Temurin）: 17以上の最新LTSが未導入なら導入（17, 21, 25, 29 ... は4版ごと）
 #   - 導入済みの python3.X / temurin-NN-jdk に更新があれば適用（パッチ更新）

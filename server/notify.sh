@@ -1,5 +1,5 @@
 # notify.sh — 通知の共通の送り方（bash から source して使う）
-# 置き場所: /usr/local/lib/notify/notify.sh（root:root 644）。HP・Dell・VPS で同じものを置く。
+# 置き場所: /usr/local/lib/notify/notify.sh（root:root 644）。本番サーバー・バックアップサーバー・VPS で同じものを置く。
 # リポジトリ: students-deployer の server/notify.sh
 #
 # 使い方:

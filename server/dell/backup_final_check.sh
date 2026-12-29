@@ -1,6 +1,6 @@
 #!/bin/bash
-# HP の backup_to_local_v2.sh から呼ばれる Dell の最終確認
-# （以前は bash -s で HP から送っていた内容を、固定のスクリプトにしたもの）
+# 本番サーバーの backup_to_local_v2.sh から呼ばれる、バックアップサーバーの最終確認
+# （以前は bash -s で本番サーバーから送っていた内容を、固定のスクリプトにしたもの）
 set -euo pipefail
 
 [ "$#" -eq 1 ] || { echo "ERROR: 引数の数が違う" >&2; exit 1; }

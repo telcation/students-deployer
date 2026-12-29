@@ -28,7 +28,9 @@ SMART=(); CERTS=no
 case "$(hostname)" in
   server)
     ROLE=本番サーバー; U=appuser
-    SERVICES="nginx tomcat10 cron teacher students students_admin community_app tools reactive-chat polling-chat christmas-code-tree"
+    # 自作のアプリは /etc/standby-apps.conf の一覧から。読めないときは、下の点検で「動いていないサービス」に出る
+    A=$(/usr/local/sbin/standby-manifest apps 2>/dev/null | xargs)
+    SERVICES="nginx tomcat10 cron ${A:-自作のアプリの一覧が読めない}"
     MONITORS="/home/appuser/monitor_telcation.log /home/appuser/monitor_dell.log"
     DISKS="/"; CERTS=yes
     SMART=("33M1-251223001-00193|内蔵 SSD|5=0 197=0 198=0 199=0") ;;

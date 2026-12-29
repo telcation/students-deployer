@@ -44,7 +44,7 @@ SKIP=(home/ksk/backups home/ksk/.cache home/ksk/ssd-test home/ksk/notifications-
 # 入っていなければ失敗にするもの
 NEED=(
   etc/fstab etc/shadow etc/samba/smb.conf etc/cups/printers.conf etc/cups/ppd/EPSON_EP_315.ppd
-  etc/netplan/98-macmini.yaml etc/sudoers.d/notifications etc/cron.d/standby-proxy
+  etc/netplan/98-macmini.yaml etc/sudoers.d/notifications etc/cron.d/standby-proxy etc/standby-apps.conf
   etc/systemd/system/macmini-power-restore.service
   var/lib/samba/private/passdb.tdb var/spool/cron/crontabs/ksk var/lib/config-backup/info/packages.txt
   usr/local/bin/check-timemachine-mount.sh usr/local/lib/notify/notify.sh

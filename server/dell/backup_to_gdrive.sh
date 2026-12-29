@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dell（ksk@backup-server-new）: 二次複製完了済みの世代を Google Drive へ restic で世代保存する
+# バックアップサーバー（ksk@backup-server-new）: 二次複製完了済みの世代を Google Drive へ restic で世代保存する
 # 配置: /home/ksk/scripts/backup_to_gdrive.sh（700 ksk:ksk）
 # 設定: /home/ksk/.config/restic/env（600）
 # 使い方: backup_to_gdrive.sh [--dry-run]
@@ -51,7 +51,7 @@ log "===== 開始 dry_run=$DRY_RUN"
 export RESTIC_REPOSITORY RESTIC_PASSWORD_FILE
 [ "$(stat -c %a "$RESTIC_PASSWORD_FILE")" = 600 ] || fail "パスワードファイル権限が600でない"
 
-# ---- 排他（01仕様の順序: transaction → ssd）。HPの処理中なら最大2時間待つ ----
+# ---- 排他（01仕様の順序: transaction → ssd）。本番サーバーからの処理中なら最大2時間待つ ----
 exec 8< /home/ksk/logs/backup_transaction.lock
 flock -w "${LOCK_WAIT_SEC:-7200}" 8 || fail "transactionロック待ち時間超過"
 exec 9< /home/ksk/logs/backup_to_ssd.lock
