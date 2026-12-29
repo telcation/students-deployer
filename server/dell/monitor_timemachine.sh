@@ -2,7 +2,7 @@
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # =============================================================
 # Time Machine 用 SSD のマウント監視
-# 設置場所: バックアップサーバー（backup-server-new）/home/ksk/scripts/monitor_timemachine.sh（700）
+# 設置場所: バックアップサーバー（backup-server）/home/ksk/scripts/monitor_timemachine.sh（700）
 # 実行: ksk の cron から5分おき
 # 判定: 次のどれかに当てはまれば NG。2回連続（10分）で NG なら LINE（講師通知）へ通知。
 #       1) /mnt/timemachine に期待した UUID の SSD がマウントされていない

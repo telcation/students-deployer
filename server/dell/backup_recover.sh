@@ -23,7 +23,9 @@ log() {
 }
 
 [ "$(whoami)" = "ksk" ] || exit 1
-[ "$(hostname)" = "backup-server-new" ] || exit 1
+# 名前は 2026年12月29日に backup-server-new から backup-server に変えた。古い名前も通すのは、
+# 変更の前の控えから戻した機械でも動くようにするため
+case "$(hostname)" in backup-server|backup-server-new) ;; *) exit 1 ;; esac
 
 [ -d "$STATE" ] && [ ! -L "$STATE" ] \
     || fail "状態管理領域異常"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# バックアップサーバー（ksk@backup-server-new）: 二次複製完了済みの世代を Google Drive へ restic で世代保存する
+# バックアップサーバー（ksk@backup-server）: 二次複製完了済みの世代を Google Drive へ restic で世代保存する
 # 配置: /home/ksk/scripts/backup_to_gdrive.sh（700 ksk:ksk）
 # 設定: /home/ksk/.config/restic/env（600）
 # 使い方: backup_to_gdrive.sh [--dry-run]
@@ -88,11 +88,13 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # ---- 保存（一次データ・世代状態とマニフェスト・設定スナップショット） ----
-restic backup "${LIMIT_OPT[@]}" --tag telcation --tag "gen:$GEN" "$P" "$S" "$SNAP_DIR"
+# --group-by paths: 機械の名前が変わっても、前の世代を元にして差だけを調べる
+restic backup "${LIMIT_OPT[@]}" --group-by paths --tag telcation --tag "gen:$GEN" "$P" "$S" "$SNAP_DIR"
 
 # ---- 世代整理と抜き取り検査 ----
 # GFS: 日次7・週次4・月次12・年次3
-restic forget --tag telcation \
+# --group-by paths: 機械の名前では分けない（2026年12月29日に名前を変える前の世代も、続けて数えるため）
+restic forget --tag telcation --group-by paths \
   --keep-daily "${KEEP_DAILY:-7}" --keep-weekly "${KEEP_WEEKLY:-4}" \
   --keep-monthly "${KEEP_MONTHLY:-12}" --keep-yearly "${KEEP_YEARLY:-3}" --prune
 restic check --read-data-subset="${CHECK_SUBSET:-5%}"

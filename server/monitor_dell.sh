@@ -3,7 +3,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # =============================================================
 # 死活監視スクリプト
 # 設置場所: telcation.f5.si サーバー（HP）/home/appuser/monitor_dell.sh（700）
-# 監視対象: backup-server-new（Mac mini、192.168.3.201）の SSH ポート
+# 監視対象: バックアップサーバー（backup-server、192.168.3.201）の SSH ポート
 # 通知: NotificationAPI 経由（backup_notify.py）。LINE を直接は呼ばない。
 # 判定: 2回連続（10分）で応答なし → 障害。ルーターの再起動などの短い断は通知しない。
 #       通知に失敗したら DOWN_SILENT として記録し、次回に再送する。
@@ -13,7 +13,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # -------- 設定 --------
 TARGET_HOST="${MONITOR_DELL_HOST:-192.168.3.201}"
 TARGET_PORT=22
-TARGET_NAME="backup-server-new（Mac mini、${TARGET_HOST}）"
+TARGET_NAME="バックアップサーバー（backup-server、${TARGET_HOST}）"
 NOTIFY=/home/appuser/backup-scripts/backup_notify.py
 STATE="${MONITOR_DELL_STATE:-/var/tmp/monitor_dell}"
 STATUS_FILE="${STATE}.status"

@@ -7,7 +7,9 @@ set -euo pipefail
 [[ "$1" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: ハッシュ1の形が違う" >&2; exit 1; }
 [[ "$2" =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: ハッシュ2の形が違う" >&2; exit 1; }
 
-test "$(hostname)" = "backup-server-new"
+# 名前は 2026年12月29日に backup-server-new から backup-server に変えた。古い名前も通すのは、
+# 変更の前の控えから戻した機械でも動くようにするため
+case "$(hostname)" in backup-server|backup-server-new) ;; *) echo "ERROR: バックアップサーバーではない（$(hostname)）" >&2; exit 1 ;; esac
 test "$(whoami)" = "ksk"
 
 STATE="$HOME/backup-state"

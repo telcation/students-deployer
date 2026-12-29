@@ -26,7 +26,9 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=
 MODE="${1:-}"
 case "$MODE" in ""|--dry-run) ;; *) echo "使い方: $0 [--dry-run]" >&2; exit 2 ;; esac
 [ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
-[ "$(hostname)" = backup-server-new ] || { echo "バックアップサーバーではありません（$(hostname)）" >&2; exit 2; }
+# 名前は 2026年12月29日に backup-server-new から backup-server に変えた。古い名前も通すのは、
+# 変更の前の控えから戻した機械でも動くようにするため
+case "$(hostname)" in backup-server|backup-server-new) ;; *) echo "バックアップサーバーではありません（$(hostname)）" >&2; exit 2 ;; esac
 
 RECIPIENT=age1jhmmhssyrn7jquxqu4l9pfhrawg75vcsfuqnhgahmxmpcdyp9cus5jq799   # 本番のバックアップと同じ公開鍵
 TAG=backup-server-config
@@ -127,7 +129,7 @@ if [ "$MODE" = --dry-run ]; then echo "===== --dry-run のため送らずに終�
 # ---- 5. 送って、取り出して比べる ----
 id=""
 for i in 1 2 3; do
-  id=$(restic_ksk backup --json --stdin --stdin-filename "/$NAME" --tag "$TAG" --host backup-server-new < "$NEW" |
+  id=$(restic_ksk backup --json --stdin --stdin-filename "/$NAME" --tag "$TAG" < "$NEW" |
     python3 -c '
 import json, sys
 for l in sys.stdin:
@@ -143,7 +145,8 @@ back=$(restic_ksk dump "$id" "/$NAME" | sha256sum | cut -d' ' -f1) || fail "Goog
 echo "取り出し OK  ハッシュ一致"
 
 # ---- 6. 世代の整理（日次7・週次4・月次12・年次3。本番データの世代には触れない） ----
-restic_ksk forget --quiet --tag "$TAG" --host backup-server-new --group-by host,tags \
+#         機械の名前では分けない（名前を変える前の世代も、続けて数えるため）
+restic_ksk forget --quiet --tag "$TAG" --group-by tags \
   --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 3 || fail "世代の整理に失敗（今日の控えは送れている）"
 
 # ---- 7. 記録 ----

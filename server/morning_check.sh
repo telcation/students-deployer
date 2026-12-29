@@ -34,7 +34,7 @@ case "$(hostname)" in
     MONITORS="/home/appuser/monitor_telcation.log /home/appuser/monitor_dell.log"
     DISKS="/"; CERTS=yes
     SMART=("33M1-251223001-00193|内蔵 SSD|5=0 197=0 198=0 199=0") ;;
-  backup-server-new)
+  backup-server|backup-server-new)   # 古い名前は、名前を変える前（2026年12月29日）の控えから戻したとき用
     ROLE=バックアップサーバー; U=ksk
     SERVICES="smbd cups reminder-web cron"
     MONITORS="/var/log/monitor_main_server.log /home/ksk/logs/monitor_timemachine.log"
