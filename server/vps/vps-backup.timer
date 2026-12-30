@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up this VPS at 03:30
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

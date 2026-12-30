@@ -15,6 +15,7 @@
 # 注意: 一般の利用者の持ち物（line.env、ログなど）は root で読み込まず、as_user で利用者に切り替えて扱う。
 #       書き換えられたファイルが root で動くのを防ぐため。
 # バックアップの完了は backup_freshness_check.sh、死活は各 monitor が見るので、ここでは重ねて見ない。
+# VPS 自身の控え（vps_backup.sh、03:30）だけは、ここで見る（2026年12月30日。VPS が丸ごと止まったときは本番サーバーの監視が知らせる）。
 # 2026年12月28日 作成
 # =============================================================
 set -u
@@ -44,7 +45,7 @@ case "$(hostname)" in
            "AB20191114A0103989|Time Machine の SSD|5=0 197=0 198=0 199=0") ;;
   vm-8e931c4f-12)
     ROLE=VPS; U=user
-    SERVICES="nginx ocr photo-uploader weather-warning weather-warning-fetch.timer notification-api notification-worker postfix dovecot opendkim mysql fail2ban cron"
+    SERVICES="nginx ocr photo-uploader weather-warning weather-warning-fetch.timer notification-api notification-worker postfix dovecot opendkim mysql fail2ban cron vps-backup.timer"
     MONITORS="/home/user/monitor_f5si.log /home/user/monitor_notify_worker.log"
     DISKS="/"; CERTS=yes ;;
   *) echo "この機械の設定がありません（$(hostname)）" >&2; exit 2 ;;
@@ -185,6 +186,13 @@ VPS)
   s=$(awk '/^some/{sub("avg300=","",$4); print int($4)}' /proc/pressure/memory)
   if [ "$a" -lt 100 ] && [ "$s" -ge 5 ]; then ng memory "メモリが足りない（available ${a}MiB、PSI ${s}%）"
   else ok "メモリ available ${a}MiB、PSI ${s}%"; fi
+  # VPS 自身の控え（今日の分が Google Drive に送れたか）
+  x=$(cat /var/lib/vps-backup/last_ok 2>/dev/null)
+  if [ "${x:0:10}" = "$(date +%F)" ]; then ok "VPS の控え ${x:0:16}"
+  else
+    e=$(head -c 300 /var/lib/vps-backup/last_error 2>/dev/null | head -n 1)
+    ng vps-backup "VPS の控えが今日はまだ終わっていない（最後の成功は $([ -n "$x" ] && echo "${x:0:16}" || echo なし)、失敗の記録: ${e:-なし}）"
+  fi
   ;;
 esac
 

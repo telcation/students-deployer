@@ -1,0 +1,22 @@
+[Unit]
+Description=Back up the settings and data of this VPS to Google Drive
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps_backup.sh
+# 1 = the backup failed. morning_check.sh reports it at 07:20
+SuccessExitStatus=1
+StateDirectory=vps-backup
+StateDirectoryMode=0755
+RuntimeDirectory=vps-backup
+RuntimeDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/root/.cache /root/.config/vps-backup /srv/photo-uploader/data /srv/notification-service/data /var/www/weather-warning/instance
+PrivateTmp=yes
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=300M
+MemoryMax=450M
+TimeoutStartSec=2h
