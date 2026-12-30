@@ -335,12 +335,11 @@ def app_detail(request_id):
     # 特定のアプリ情報を取得
     app_info = requests_db.get_by_id(DATABASE, request_id)
     # この画面を開いたら、このアプリの新着は読んだことにする（今回だけ「新着」の印を付けて見せる）
-    new_ids = [c['comment_id'] for c in requests_db.list_new_comments(DATABASE, session['student_id'])
-               if c['request_id'] == request_id]
+    news = [c for c in requests_db.list_new_comments(DATABASE, session['student_id']) if c['request_id'] == request_id]
+    new_labels = {c['comment_id']: '新着（編集）' if c['is_edit'] else '新着' for c in news}
     comments = get_comment_tree(request_id)
-    if new_ids:
-        requests_db.mark_comments_read(DATABASE, session['student_id'], request_id, max(new_ids))
-    return render_template('detail.html', app=app_info, comments=comments, q=q, new_ids=new_ids)
+    requests_db.mark_comments_read(DATABASE, session['student_id'], request_id, news)
+    return render_template('detail.html', app=app_info, comments=comments, q=q, new_labels=new_labels)
 
 
 @app.route('/app/<int:request_id>/overview', methods=['POST'])
@@ -379,11 +378,17 @@ def edit_comment(comment_id):
 
     if request.method == 'POST':
         new_content = (request.form.get('content') or '').strip()
-        if not new_content:
+        # 空のときと、内容が変わっていないときは、編集にしない（新着のお知らせも出さない）
+        if not new_content or new_content.splitlines() == c["content"].strip().splitlines():
             return redirect(url_for('app_detail', request_id=int(c["request_id"]), q=q))
 
+        # edit_no は、これまでのどの編集よりも大きい番号にする。comment_reads も見るのは、
+        # いちばん新しい編集のコメントが消されたときに、だれかが読んだ番号をもう一度使わないため
         db.execute(
-            "UPDATE comments SET content = ?, updated_at = CURRENT_TIMESTAMP, edited = 1 WHERE comment_id = ?",
+            "UPDATE comments SET content = ?, updated_at = CURRENT_TIMESTAMP, edited = 1, "
+            "edit_no = 1 + MAX((SELECT MAX(edit_no) FROM comments), "
+            "(SELECT COALESCE(MAX(last_edit_no), 0) FROM comment_reads)) "
+            "WHERE comment_id = ?",
             (new_content, comment_id),
         )
         log_shared_access("edit", comment_id=comment_id, request_id=int(c["request_id"]), content=new_content)

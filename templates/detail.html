@@ -73,7 +73,7 @@
         <div class="media-content">
             <div class="content">
                 <p>
-                    {% if c.comment_id in new_ids %}<span class="new-count">新着</span>{% endif %}
+                    {% if c.comment_id in new_labels %}<span class="new-count">{{ new_labels[c.comment_id] }}</span>{% endif %}
                     <strong>{{ c.author_id }}</strong>
                     <small class="has-text-grey">{{ c.created_at|jst }}</small>
                     {% if c.edited %}

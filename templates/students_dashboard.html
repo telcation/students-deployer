@@ -145,12 +145,12 @@
     {% if new_apps %}
     <!-- 学コミュの新着コメント -->
     <section class="news" aria-label="学コミュの新着コメント">
-      <h2>学コミュに新しいコメントがあります</h2>
+      <h2>学コミュに新着コメントがあります</h2>
       <ul>
         {% for n in new_apps %}
         <li>
           <span><strong>{{ n.app_name }}</strong>{% if n.owner_id != student_id %}（{{ n.owner_id }} さんのアプリ。あなたへの返信）{% endif %}：{{ n.count }}件<br>
-            <span class="sub">いちばん新しいコメント：{{ n.author_id }} さん（{{ n.created_jst[:16] }}）</span></span>
+            <span class="sub">いちばん新しいもの：{{ n.author_id }} さん（{{ n.event_jst[:16] }}{% if n.is_edit %} に編集{% endif %}）</span></span>
           <a class="btn" href="/community/?student_id={{ student_id }}&amp;app={{ n.request_id }}">コメントを見る</a>
         </li>
         {% endfor %}

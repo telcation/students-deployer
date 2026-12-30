@@ -319,6 +319,7 @@ def init_comment_reads(db_path: str | Path) -> None:
     """既読の表を作る。はじめて作ったときは、それまでのコメントを全員が読んだことにする。
 
     student_id が空の行が、その「それまで」の境目。2回目からは変わらない。
+    編集は、編集のたびに増える番号（comments.edit_no）で見分ける。0 は、番号を入れる前の編集か、編集なし。
     """
     with _connect(str(db_path)) as conn:
         conn.execute(
@@ -331,6 +332,8 @@ def init_comment_reads(db_path: str | Path) -> None:
             )
             """
         )
+        _add_column_if_missing(conn, "comments", "edit_no", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "comment_reads", "last_edit_no", "INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             "INSERT OR IGNORE INTO comment_reads (student_id, request_id, last_comment_id) "
             "SELECT '', 0, COALESCE(MAX(comment_id), 0) FROM comments"
@@ -338,15 +341,19 @@ def init_comment_reads(db_path: str | Path) -> None:
 
 
 def list_new_comments(db_path: str | Path, student_id: str) -> list[dict]:
-    """まだ読んでいないコメント（新しい順）。
+    """まだ読んでいないコメントと、読んだ後に編集されたコメント（新しい順）。
+
+    is_edit が 1 なら、前からあったコメントの編集。event_jst は、編集していれば編集の日時、なければ投稿の日時。
 
     対象は、自分のアプリへのコメントと、自分のコメントへの返信。自分が書いたものは入れない。
     """
     with _connect(str(db_path)) as conn:
         rows = conn.execute(
             """
-            SELECT c.comment_id, c.request_id, c.author_id, c.content,
-                   datetime(c.created_at, '+9 hours') AS created_jst,
+            WITH base AS (SELECT last_comment_id FROM comment_reads WHERE student_id = '' AND request_id = 0)
+            SELECT c.comment_id, c.request_id, c.author_id, c.content, c.edit_no,
+                   datetime(COALESCE(c.updated_at, c.created_at), '+9 hours') AS event_jst,
+                   c.comment_id <= MAX(COALESCE(m.last_comment_id, 0), (SELECT last_comment_id FROM base)) AS is_edit,
                    r.app_name, r.student_id AS owner_id
             FROM comments c
             JOIN requests r ON r.id = c.request_id
@@ -355,9 +362,9 @@ def list_new_comments(db_path: str | Path, student_id: str) -> list[dict]:
             WHERE c.author_id <> :me
               AND (r.student_id = :me OR p.author_id = :me)
               AND c.content <> :deleted
-              AND c.comment_id > COALESCE(m.last_comment_id, 0)
-              AND c.comment_id > (SELECT last_comment_id FROM comment_reads WHERE student_id = '' AND request_id = 0)
-            ORDER BY c.comment_id DESC
+              AND (c.comment_id > MAX(COALESCE(m.last_comment_id, 0), (SELECT last_comment_id FROM base))
+                   OR c.edit_no > COALESCE(m.last_edit_no, 0))
+            ORDER BY event_jst DESC, c.comment_id DESC
             """,
             {"me": str(student_id), "deleted": DELETED_COMMENT_TEXT},
         ).fetchall()
@@ -374,16 +381,20 @@ def group_new_comments(comments: list[dict]) -> list[dict]:
     return list(groups.values())
 
 
-def mark_comments_read(db_path: str | Path, student_id: str, request_id: int, last_comment_id: int) -> None:
-    """request_id のアプリのコメントを、last_comment_id まで読んだことにする。"""
+def mark_comments_read(db_path: str | Path, student_id: str, request_id: int, comments: list[dict]) -> None:
+    """request_id のアプリの新着（list_new_comments で取ったもの）を、読んだことにする。"""
+    if not comments:
+        return
     with _connect(str(db_path)) as conn:
         conn.execute(
             """
-            INSERT INTO comment_reads (student_id, request_id, last_comment_id) VALUES (?, ?, ?)
+            INSERT INTO comment_reads (student_id, request_id, last_comment_id, last_edit_no) VALUES (?, ?, ?, ?)
             ON CONFLICT (student_id, request_id)
-            DO UPDATE SET last_comment_id = MAX(last_comment_id, excluded.last_comment_id)
+            DO UPDATE SET last_comment_id = MAX(last_comment_id, excluded.last_comment_id),
+                          last_edit_no = MAX(last_edit_no, excluded.last_edit_no)
             """,
-            (str(student_id), int(request_id), int(last_comment_id)),
+            (str(student_id), int(request_id),
+             max(c["comment_id"] for c in comments), max(c["edit_no"] for c in comments)),
         )
 
 
