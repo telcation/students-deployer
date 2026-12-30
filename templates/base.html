@@ -8,6 +8,13 @@
     <script defer src="https://use.fontawesome.com/releases/v5.3.1/js/all.js"></script>
     <style>
         .comment-nest { border-left: 2px solid #dbdbdb; margin-left: 1.5rem; padding-left: 1rem; margin-top: 1rem; }
+        .new-count { padding: 2px 12px; border-radius: 6px; background: #b91c1c; color: #fff; font-size: 18px; font-weight: 700; white-space: nowrap; }
+        .new-box { margin-bottom: 1.5rem; padding: 18px 20px; border: 2px solid #b91c1c; border-radius: 10px; background: #fff; color: #0f172a; font-size: 18px; }
+        .new-box h2 { font-size: 22px; font-weight: 700; }
+        .new-box h2, .new-box strong { color: inherit; }
+        .new-box li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #b9c5d4; }
+        .new-box li > div { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
+        .new-box .button { min-height: 48px; font-size: 20px; font-weight: 700; }
         .sticky-nav { position: sticky; top: 0; z-index: 10; }
     </style>
 </head>
@@ -18,6 +25,11 @@
                 <a class="navbar-item has-text-weight-bold" href="{{ url_for('index') }}">
                     <span class="icon"><i class="fas fa-graduation-cap"></i></span>&nbsp;学コミュ
                 </a>
+                {% if new_comments %}
+                <a class="navbar-item" href="{{ url_for('index') }}">
+                    <span class="new-count">新着コメント {{ new_comments|length }}件</span>
+                </a>
+                {% endif %}
                 <a role="button" class="navbar-burger" aria-label="menu" aria-expanded="false" data-target="navbarBasic">
                     <span></span><span></span><span></span>
                 </a>

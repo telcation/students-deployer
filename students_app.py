@@ -8,6 +8,7 @@ import urllib.error
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -816,6 +817,16 @@ def _view_state(r) -> tuple[str, str, str]:
     return "stop", _status_jp(r.status), ""
 
 
+def _new_comment_apps(student_id: str) -> list[dict]:
+    """学コミュの新着コメントを、アプリごとにまとめて返す。"""
+    try:
+        return requests_db.group_new_comments(requests_db.list_new_comments(REQUESTS_DB_PATH, student_id))
+    except sqlite3.Error:
+        # 学コミュの表がまだないときなど。お知らせが出せなくても、ダッシュボードは止めない
+        app.logger.exception("学コミュの新着コメントを調べられませんでした")
+        return []
+
+
 def _render_with_msg(msg: str, student_id: str):
     """ダッシュボードを表示する。msg はその場で出すエラーの文（成功の文は _done で出す）。"""
     reqs = requests_db.list_by_student(REQUESTS_DB_PATH, student_id)
@@ -850,6 +861,7 @@ def _render_with_msg(msg: str, student_id: str):
         reqs=reqs,
         open_id=open_id,
         target_id=target_id,
+        new_apps=_new_comment_apps(student_id),
         # 新規申請でエラーになったときは、入力した内容を残して申請の欄を開いておく
         new_form=request.form if request.path == f"{URL_PREFIX}/request" else {},
         config=config,

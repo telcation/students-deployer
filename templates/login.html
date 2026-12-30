@@ -44,10 +44,11 @@
                                 </div>
                             </article>
 
+                            {% if app_id %}<input type="hidden" name="app" value="{{ app_id }}">{% endif %}
                             <div class="field">
                                 <label class="label">受講者番号</label>
                                 <div class="control has-icons-left">
-                                    <input type="text" name="student_id" value="{{ request.form.student_id }}" class="input" placeholder="例: 250101" required
+                                    <input type="text" name="student_id" value="{{ student_id }}" class="input" placeholder="例: 250101" required
                                         autofocus>
                                     <span class="icon is-small is-left">
                                         <i class="fas fa-user"></i>

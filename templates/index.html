@@ -3,6 +3,23 @@
 {% block content %}
 <h1 class="title is-4">ようこそ、{{ session.student_id }} さん</h1>
 
+{% if new_apps %}
+<section class="new-box" aria-label="新着コメント">
+    <h2>新しいコメントがあります</h2>
+    <ul>
+        {% for n in new_apps %}
+        <li>
+            <div>
+                <strong>{{ n.app_name }}</strong>{% if n.owner_id != session.student_id %}（{{ n.owner_id }} さんのアプリ。あなたへの返信）{% endif %}：{{ n.count }}件<br>
+                {{ n.author_id }} さん（{{ n.created_jst[:16] }}）「{{ n.content|truncate(40, True, '…', 0) }}」
+            </div>
+            <a class="button is-link" href="{{ url_for('app_detail', request_id=n.request_id) }}">コメントを見る</a>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
+
 <div class="columns is-multiline">
     {% if my_apps %}
         {% for app in my_apps %}

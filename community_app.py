@@ -10,6 +10,9 @@ import ids_ports
 
 app = Flask(__name__)
 app.secret_key = config.SECRET_KEY
+# 申請ダッシュボード（/students/）や講師画面と Cookie の名前を分ける。
+# 同じ名前（session）だと、片方にログインしたときに、もう片方がログアウトされる。
+app.config["SESSION_COOKIE_NAME"] = "community_session"
 DATABASE = str(config.REQUESTS_DB_PATH)
 LAN_BASE_URL = str(getattr(config, "LAN_BASE_URL", "")).rstrip("/")
 
@@ -182,6 +185,17 @@ def init_community_db():
             );
         """)
         db.commit()
+    # 新着コメントの表（どこまで読んだか）
+    requests_db.init_comment_reads(DATABASE)
+
+
+# --- 新着コメント ---
+@app.context_processor
+def inject_new_comments():
+    """どの画面でも、上のメニューに新着の件数を出せるようにする。"""
+    if "student_id" not in session:
+        return {"new_comments": []}
+    return {"new_comments": requests_db.list_new_comments(DATABASE, session["student_id"])}
 
 
 # --- 共用の番号の記録 ---
@@ -246,19 +260,26 @@ def get_comment_tree(request_id):
 @app.route("/", methods=["GET", "POST"])
 def login():
     error = None
+    # 申請ダッシュボードの新着コメントから来たときは、開くアプリの番号（app）が付いている
+    app_id = request.values.get("app", type=int)
+    student_id = (request.values.get("student_id") or "").strip()
+
+    # すでに同じ番号でログインしていれば、そのまま開く
+    if request.method == "GET" and app_id and student_id and session.get("student_id") == student_id:
+        return redirect(url_for("app_detail", request_id=app_id))
 
     if request.method == "POST":
-        student_id = (request.form.get("student_id") or "").strip()
-
         ok, error = validate_student_id(student_id)
         if ok:
             session.clear()
             session["student_id"] = student_id
             if is_shared_id(student_id):
                 start_shared_visit("login")
+            if app_id:
+                return redirect(url_for("app_detail", request_id=app_id))
             return redirect(url_for("index"))
 
-    return render_template("login.html", error=error)
+    return render_template("login.html", error=error, student_id=student_id, app_id=app_id)
 
 
 @app.route('/logout')
@@ -276,7 +297,8 @@ def index():
     for app_row in my_apps:
         app_row.public_url = generate_public_url(app_row)
 
-    return render_template('index.html', my_apps=my_apps)
+    new_apps = requests_db.group_new_comments(requests_db.list_new_comments(DATABASE, session['student_id']))
+    return render_template('index.html', my_apps=my_apps, new_apps=new_apps)
 
 
 @app.route('/search')
@@ -312,8 +334,13 @@ def app_detail(request_id):
     q = request.args.get('q', '')
     # 特定のアプリ情報を取得
     app_info = requests_db.get_by_id(DATABASE, request_id)
+    # この画面を開いたら、このアプリの新着は読んだことにする（今回だけ「新着」の印を付けて見せる）
+    new_ids = [c['comment_id'] for c in requests_db.list_new_comments(DATABASE, session['student_id'])
+               if c['request_id'] == request_id]
     comments = get_comment_tree(request_id)
-    return render_template('detail.html', app=app_info, comments=comments, q=q)
+    if new_ids:
+        requests_db.mark_comments_read(DATABASE, session['student_id'], request_id, max(new_ids))
+    return render_template('detail.html', app=app_info, comments=comments, q=q, new_ids=new_ids)
 
 
 @app.route('/app/<int:request_id>/overview', methods=['POST'])
@@ -394,9 +421,9 @@ def delete_comment(comment_id):
     if has_replies:
         db.execute(
             "UPDATE comments "
-            "SET content = '[削除されました]', updated_at = CURRENT_TIMESTAMP, edited = 1 "
+            "SET content = ?, updated_at = CURRENT_TIMESTAMP, edited = 1 "
             "WHERE comment_id = ?",
-            (comment_id,)
+            (requests_db.DELETED_COMMENT_TEXT, comment_id)
         )
     else:
         # 返信が無いコメントは物理削除でOK

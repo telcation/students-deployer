@@ -308,6 +308,85 @@ def update_app_desc(db_path: str | Path, request_id: int, *, student_id: str, ap
         return cur.rowcount == 1
 
 
+# ============================================================
+# 学コミュの新着コメント（どこまで読んだかの記録）
+# ============================================================
+# 返信のあるコメントを消したときに、本文の代わりに入る文（community_app.py と共通）
+DELETED_COMMENT_TEXT = "[削除されました]"
+
+
+def init_comment_reads(db_path: str | Path) -> None:
+    """既読の表を作る。はじめて作ったときは、それまでのコメントを全員が読んだことにする。
+
+    student_id が空の行が、その「それまで」の境目。2回目からは変わらない。
+    """
+    with _connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS comment_reads (
+                student_id TEXT NOT NULL,
+                request_id INTEGER NOT NULL,
+                last_comment_id INTEGER NOT NULL,
+                PRIMARY KEY (student_id, request_id)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO comment_reads (student_id, request_id, last_comment_id) "
+            "SELECT '', 0, COALESCE(MAX(comment_id), 0) FROM comments"
+        )
+
+
+def list_new_comments(db_path: str | Path, student_id: str) -> list[dict]:
+    """まだ読んでいないコメント（新しい順）。
+
+    対象は、自分のアプリへのコメントと、自分のコメントへの返信。自分が書いたものは入れない。
+    """
+    with _connect(str(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT c.comment_id, c.request_id, c.author_id, c.content,
+                   datetime(c.created_at, '+9 hours') AS created_jst,
+                   r.app_name, r.student_id AS owner_id
+            FROM comments c
+            JOIN requests r ON r.id = c.request_id
+            LEFT JOIN comments p ON p.comment_id = c.parent_id
+            LEFT JOIN comment_reads m ON m.student_id = :me AND m.request_id = c.request_id
+            WHERE c.author_id <> :me
+              AND (r.student_id = :me OR p.author_id = :me)
+              AND c.content <> :deleted
+              AND c.comment_id > COALESCE(m.last_comment_id, 0)
+              AND c.comment_id > (SELECT last_comment_id FROM comment_reads WHERE student_id = '' AND request_id = 0)
+            ORDER BY c.comment_id DESC
+            """,
+            {"me": str(student_id), "deleted": DELETED_COMMENT_TEXT},
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def group_new_comments(comments: list[dict]) -> list[dict]:
+    """list_new_comments の結果をアプリごとにまとめる（コメントが新しいアプリから順に）。"""
+    groups: dict[int, dict] = {}
+    for c in comments:
+        # 最初に出てくるのが、そのアプリでいちばん新しいコメント
+        g = groups.setdefault(c["request_id"], {**c, "count": 0})
+        g["count"] += 1
+    return list(groups.values())
+
+
+def mark_comments_read(db_path: str | Path, student_id: str, request_id: int, last_comment_id: int) -> None:
+    """request_id のアプリのコメントを、last_comment_id まで読んだことにする。"""
+    with _connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            INSERT INTO comment_reads (student_id, request_id, last_comment_id) VALUES (?, ?, ?)
+            ON CONFLICT (student_id, request_id)
+            DO UPDATE SET last_comment_id = MAX(last_comment_id, excluded.last_comment_id)
+            """,
+            (str(student_id), int(request_id), int(last_comment_id)),
+        )
+
+
 # --- ここから追記（requests_db.py の末尾など） ---
 
 def list_all(db_path: str | Path) -> list[RequestRow]:

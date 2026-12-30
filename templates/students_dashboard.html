@@ -34,6 +34,11 @@
     .flash.ok { border-color: #15803d; background: #effaf2; }
     .flash.err { border-color: var(--red); background: #fef3f2; }
 
+    .news { margin-bottom: 20px; padding: 16px 18px; border: 2px solid var(--red); border-radius: 10px; }
+    .news ul { margin: 0; padding: 0; list-style: none; }
+    .news li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .news li > span { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
+
     .btn, button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 22px; border: 2px solid var(--blue); border-radius: 8px; background: #fff; color: var(--blue); font: inherit; font-size: 20px; font-weight: 700; line-height: 1.4; text-decoration: none; cursor: pointer; }
     .btn:hover, button:hover { background: #e8f1fb; }
     button.primary { background: var(--blue); color: #fff; }
@@ -136,6 +141,22 @@
     {% endif %}
     {% endmacro %}
     {% if not target_id %}{{ messages() }}{% endif %}
+
+    {% if new_apps %}
+    <!-- 学コミュの新着コメント -->
+    <section class="news" aria-label="学コミュの新着コメント">
+      <h2>学コミュに新しいコメントがあります</h2>
+      <ul>
+        {% for n in new_apps %}
+        <li>
+          <span><strong>{{ n.app_name }}</strong>{% if n.owner_id != student_id %}（{{ n.owner_id }} さんのアプリ。あなたへの返信）{% endif %}：{{ n.count }}件<br>
+            <span class="sub">いちばん新しいコメント：{{ n.author_id }} さん（{{ n.created_jst[:16] }}）</span></span>
+          <a class="btn" href="/community/?student_id={{ student_id }}&amp;app={{ n.request_id }}">コメントを見る</a>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
 
     <!-- 新規申請 -->
     <details class="new" {% if not reqs or new_form %}open{% endif %}>
